@@ -645,8 +645,8 @@ COOLANT_DROP = 0.3  # radiator Water lost between two saves that counts as "losi
 def head_gasket(s: SaveData) -> Iterator[Finding]:
     w = s.number("WearHeadgasket")
     gasket = s.part("head gasket")
-    if w is None or (gasket is not None and gasket.installed is False):
-        return
+    if w is None or (gasket is not None and (gasket.installed is False or gasket.damaged)):
+        return  # not fitted / already damaged: required_parts reports that
     ev = [("WearHeadgasket", fmt(w))]
     if w <= GASKET_FAILING:
         yield Finding(
@@ -673,6 +673,124 @@ def head_gasket(s: SaveData) -> Iterator[Finding]:
             "guess",
             ev,
         )
+
+
+# Other wear readings: the head gasket was marked Damaged once its wear went below 0 (-1.5), so
+# parts are treated as worn out at 0 and nearly worn out at 10 (same scale assumed).
+PART_WORN = 10.0
+PART_BROKEN = 0.0
+WEAR_SYSTEMS = {  # wear key -> (system, code); the head gasket has its own rule (N41)
+    "WearWaterpump": ("Cooling", "C30"),
+    "WearStarter": ("Electrical", "E30"),
+    "WearAlternator": ("Electrical", "E30"),
+    "WearFuelpump": ("Fuel", "F30"),
+    "WearClutch": ("Drivetrain", "D30"),
+    "WearGearbox": ("Drivetrain", "D30"),
+    "WearPiston1Stock": ("Engine", "N44"),
+    "WearPiston2Stock": ("Engine", "N44"),
+    "WearPiston3Stock": ("Engine", "N44"),
+    "WearPiston4Stock": ("Engine", "N44"),
+    "WearCrankshaftStock": ("Engine", "N44"),
+    "WearRockershaft": ("Engine", "N44"),
+}
+
+
+def worn_parts(s: SaveData) -> Iterator[Finding]:
+    for key, (system, code) in WEAR_SYSTEMS.items():
+        w = s.number(key)
+        if w is None or w > PART_WORN:
+            continue
+        label = WEAR_LABELS[key]
+        broken = w <= PART_BROKEN
+        yield Finding(
+            code,
+            system,
+            Severity.FAULT if broken else Severity.WARNING,
+            f"{label.capitalize()} {'worn out' if broken else 'nearly worn out'} ({w:.1f})",
+            (
+                f"The {label} has no wear left and will fail or already has. Replace it."
+                if broken
+                else f"Plan to replace the {label}. Wear counts down to 0; the head gasket in "
+                "the same car started failing below about 7 and broke below 0."
+            ),
+            "guess",
+            [(key, fmt(w))],
+        )
+
+
+def overheating(s: SaveData) -> Iterator[Finding]:
+    """C31: everything in the save that makes the engine run hot, in one cooling verdict.
+
+    The individual problems also have their own codes; this one ties them to the symptom
+    (temperature gauge high, steam or smoke) so the Cooling system shows them.
+    """
+    causes: list[tuple[Severity, str, list[tuple[str, str]]]] = []
+    rad, water = _coolant(s)
+    if water is not None and water < 3:
+        sev = Severity.FAULT if water < 1 else Severity.WARNING
+        causes.append((sev, f"coolant low ({water:.1f})", [(f"{rad.key}Water", fmt(water))]))
+    gasket = s.part("head gasket")
+    gw = s.number("WearHeadgasket")
+    if gasket is not None and gasket.installed and gasket.damaged:
+        causes.append(
+            (
+                Severity.FAULT,
+                "head gasket blown (burns coolant)",
+                [(f"{gasket.key}Damaged", "True")],
+            )
+        )
+    elif gw is not None and gw <= GASKET_WORN:
+        sev = Severity.FAULT if gw <= GASKET_FAILING else Severity.WARNING
+        causes.append((sev, f"head gasket worn ({gw:.1f})", [("WearHeadgasket", fmt(gw))]))
+    pan = s.part("oilpan")
+    oil = _num(pan.fields.get("OilLevel")) if pan else None
+    if oil is not None and oil < 2:
+        sev = Severity.FAULT if oil < 0.5 else Severity.WARNING
+        what = "engine oil almost empty" if oil < 0.5 else "engine oil low"
+        causes.append((sev, f"{what} ({fmt(oil)})", [(f"{pan.key}OilLevel", fmt(oil))]))
+    for name in ("water pump", "water pump pulley", "radiator hose1", "radiator hose2",
+                 "radiator hose3"):  # fmt: skip
+        p = s.part(name)
+        if p is None or p.installed is None:
+            continue
+        problem = (
+            "missing"
+            if not p.installed
+            else "damaged"
+            if p.damaged
+            else "not bolted"
+            if p.bolted is False
+            else ""
+        )
+        if problem:
+            causes.append((Severity.FAULT, f"{name} {problem}", _ev(p)))
+    ww = s.number("WearWaterpump")
+    if ww is not None and ww <= PART_WORN:
+        sev = Severity.FAULT if ww <= PART_BROKEN else Severity.WARNING
+        causes.append((sev, f"water pump worn ({ww:.1f})", [("WearWaterpump", fmt(ww))]))
+    belts = s.items.get("alternator belt", [])
+    if belts and not any(b.get("Installed") is True for b in belts):
+        ev = [(f"alternator belt{b.number}Installed", fmt(b.get("Installed"))) for b in belts]
+        causes.append((Severity.FAULT, "no fan belt (it drives the water pump)", ev))
+    fan = s.part("wiring_radiatorfan")
+    if fan is not None and fan.installed is False:
+        ev = [("wiring_radiatorfanInstalled", "False")]
+        causes.append((Severity.WARNING, "radiator fan not connected", ev))
+    if not causes:
+        return
+    worst = max(sev for sev, _t, _e in causes)
+    causes.sort(key=lambda c: -c[0])
+    yield Finding(
+        "C31",
+        COOLING,
+        worst,
+        f"Overheating risk: {', '.join(text for _s, text, _e in causes)}",
+        "Each of these makes the engine run hot (temperature gauge high, steam or smoke from "
+        "the engine). Stop the engine before it overheats, fix them (see their own codes), "
+        "then top up the coolant.",
+        "community",
+        [e for _s, _t, ev in causes for e in ev],
+    )
 
 
 def engine(s: SaveData) -> Iterator[Finding]:
@@ -1106,7 +1224,9 @@ RULES: tuple[Callable[[SaveData], Iterator[Finding]], ...] = (
     ignition,
     engine,
     head_gasket,
+    worn_parts,
     cooling,
+    overheating,
     brakes,
     wheels,
     chassis,
