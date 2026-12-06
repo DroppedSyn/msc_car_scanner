@@ -72,3 +72,14 @@ def test_rescans_when_the_save_changes(qtbot, tmp_path, monkeypatch) -> None:
 def test_do_scan_missing_folder(tmp_path) -> None:
     res = do_scan(tmp_path / "nope")
     assert res.save is None and res.findings == []
+
+
+def test_wrong_folder_clears_the_previous_result(qtbot, tmp_path) -> None:
+    w = make(qtbot, make_car_save(tmp_path / "save", main={"CarbChamberLevel": 0.0}))
+    assert w.systems.buttons["Fuel"].toolTip() == "Fuel: Fault"
+    (tmp_path / "empty").mkdir()
+    w.chosen_folder = tmp_path / "empty"
+    w.rescan()
+    qtbot.waitUntil(lambda: "notfound" in w.banners.visible_keys(), timeout=5000)
+    assert "No My Summer Car save files" in w.banners.banner("notfound").text()
+    assert w.systems.buttons["Fuel"].toolTip() == "" and w.codes.topLevelItemCount() == 0

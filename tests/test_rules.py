@@ -113,13 +113,14 @@ def test_battery(tmp_path, items, code, severity) -> None:
     assert f.severity == severity
 
 
-def test_spare_battery_flat_is_only_a_warning(tmp_path) -> None:
+def test_spare_battery_is_only_a_reading(tmp_path) -> None:
     findings = run(
         tmp_path,
-        items={"battery2Installed": False, "battery2Charge": 5.0, "battery2ChargeMax": 127.0},
+        items={"battery2Installed": False, "battery2Charge": 5.0, "battery2ChargeMax": 90.0},
     )
-    f = next(f for f in findings if f.code == "E02" and "Battery 2" in f.title)
-    assert f.severity == Severity.WARNING and "not in the car" in f.title
+    f = next(f for f in findings if "Battery 2" in f.title or "battery 2" in f.title)
+    assert (f.code, f.severity) == ("E06", Severity.INFO) and "not in the car" in f.title
+    assert system_status(findings)["Electrical"] is None  # a flat spare doesn't flag the car
 
 
 def test_terminals_and_wiring(tmp_path) -> None:
@@ -255,3 +256,68 @@ def test_sorted_most_severe_first(tmp_path) -> None:
 )
 def test_pretty(key, text) -> None:
     assert pretty(key) == text
+
+
+# ---- regressions from the code review ----------------------------------------------------------
+
+
+def test_rally_struts_and_shocks_count_as_fitted(tmp_path) -> None:
+    main = {}
+    for side in ("fl", "fr"):
+        main[f"strut {side}(xxxxx)Installed"] = False
+        main[f"strut {side} rally(xxxxx)Installed"] = True
+        main[f"strut {side} rally(xxxxx)Bolted"] = True
+    for side in ("rl", "rr"):
+        main[f"shock absorber({side}xxx)Installed"] = False
+        main[f"shock absorber rally({side}xxx)Installed"] = True
+        main[f"shock absorber rally({side}xxx)Bolted"] = True
+    assert problems(run(tmp_path, main=main)) == set()
+
+
+def test_incomplete_file_reports_only_that(tmp_path) -> None:
+    d = make_car_save(tmp_path / "save", items={"battery1Installed": True})
+    data = (d / "items.txt").read_bytes()
+    (d / "items.txt").write_bytes(data[: len(data) // 2])  # the game was mid-write
+    [f] = scan(load_save(d))
+    assert (f.code, f.severity) == ("Z01", Severity.WARNING) and "items.txt" in f.title
+
+
+def test_carb_chamber_ignored_without_the_stock_carb(tmp_path) -> None:
+    findings = run(
+        tmp_path,
+        main={
+            "CarbChamberLevel": 0.0,
+            "carburator(Clone)Installed": False,
+            "twin carburators(Clone)Installed": True,
+            "twin carburators(Clone)Bolted": True,
+        },
+    )
+    assert "F02" not in codes(findings) and problems(findings) == set()
+
+
+def test_unmapped_tightness_lands_in_the_right_system(tmp_path) -> None:
+    findings = run(
+        tmp_path,
+        main={
+            "Shock_RLTightness": 16.0,
+            "Shock_RRTightness": 24.0,
+            "CrankBearing1Tightness": 12.0,
+        },
+    )
+    by_code = {(f.code, f.system) for f in findings if f.severity > Severity.INFO}
+    assert ("T03", "Steering & suspension") in by_code
+    assert ("T02", "Engine") in by_code
+    t03 = [f for f in findings if f.code == "T03"]
+    assert len(t03) == 1  # one finding per left/right pair
+
+
+def test_wheels_use_the_corner_the_save_records(tmp_path) -> None:
+    corners = {1: "FL", 2: "RR", 3: "FR", 4: "RL", 5: ""}
+    main = {f"wheel_steel{n}Corner": c for n, c in corners.items()}
+    main["wheel_steel3Tightness"] = 0.0  # on the hub, nuts loose
+    got = problems(run(tmp_path, main=main))
+    assert ("W02", "Wheel steel 3 (FR): loose wheel nuts") in got
+    assert not any(c == "W01" for c, _t in got)  # all 4 corners have a wheel
+    main["wheel_steel4Corner"] = ""
+    got = problems(run(tmp_path, main=main))
+    assert ("W01", "Only 3 wheels on the car") in got

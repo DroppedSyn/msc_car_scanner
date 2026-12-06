@@ -54,17 +54,18 @@ known (wear, tyre wear, ignition timing, idle screw) are shown as readings, not 
 | Codes | Checks |
 |---|---|
 | F | Fuel tank level, fuel in the carburettor, carb dirt, fuel parts, fuel tank pipe |
-| E | Battery fitted, charge %, lost capacity, terminals, essential wiring (harness, starter, ignition, coil, ground, alternator, regulator) |
+| E | Battery fitted, charge % and lost capacity of the battery in the car (spare batteries are shown as readings), terminals, essential wiring (harness, starter, ignition, coil, ground, alternator, regulator) |
 | I | Spark plugs (count, tightness, duplicate socket), distributor timing reading |
 | N | Engine parts, oil level, oil filter, valve clearances, wear readings |
 | C | Radiator, hoses, water pump, coolant level, radiator fan wiring |
 | D / S / B | Drivetrain, steering & suspension, brakes & clutch parts, fluids, wheel alignment |
-| W | Wheels with tightened nuts, loose wheel nuts, tyre wear spread |
+| W | A wheel on every corner (from the save's `Corner` values), loose wheel nuts, tyre wear spread |
 | T | Bolt tightness: installed parts with no bolt tightened, half-tightened bolts (not a multiple of 8), left/right sides that don't match |
 | X | Windshield, inspection, headlights |
+| Z | Save file incomplete (the game was still writing it): no other checks run, to avoid false faults |
 
 Every check skips values the save doesn't have, so a different game version gives fewer codes, never
-false ones.
+false ones. A folder without save files is reported as such, not as a healthy car.
 
 ## Develop
 

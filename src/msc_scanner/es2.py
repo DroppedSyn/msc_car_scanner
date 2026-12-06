@@ -78,6 +78,14 @@ def iter_entries(data: bytes) -> Iterator[ES2Entry]:
         pos = start + plen
 
 
+def parses_completely(data: bytes) -> bool:
+    """True if the entries cover the whole file (False: truncated or garbled, e.g. mid-save)."""
+    end = 0
+    for e in iter_entries(data):
+        end = e.offset + len(e.payload)
+    return end == len(data)
+
+
 def parse_scalar(payload: bytes) -> Scalar | None:
     """Decode a bool/int/float/string scalar payload; None for other types or malformed data."""
     if len(payload) < 6 or payload[0] != SCALAR_MARK:

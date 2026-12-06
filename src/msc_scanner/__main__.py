@@ -30,6 +30,9 @@ def main(argv: list[str] | None = None) -> int:
         print("My Summer Car save folder not found. Use --save-dir.", file=sys.stderr)
         return 1
     s = load_save(folder)
+    if not s.is_save:
+        print(f"No My Summer Car save files in {folder}.", file=sys.stderr)
+        return 1
     print(json_report(s) if a.json else text_report(s, verbose=a.verbose), end="")
     return 0
 

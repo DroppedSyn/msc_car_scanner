@@ -22,3 +22,9 @@ def test_env_override_and_not_found(tmp_path, capsys, monkeypatch) -> None:
     monkeypatch.setenv("MSC_SCANNER_SAVE_DIR", str(make_car_save(tmp_path / "s")))
     assert main(["--report"]) == 0
     assert "0 faults · 0 warnings · 0 checks" in capsys.readouterr().out
+
+
+def test_folder_without_save_files_is_not_a_healthy_car(tmp_path, capsys) -> None:
+    (tmp_path / "Downloads").mkdir()
+    assert main(["--report", "--save-dir", str(tmp_path / "Downloads")]) == 1
+    assert "No My Summer Car save files" in capsys.readouterr().err

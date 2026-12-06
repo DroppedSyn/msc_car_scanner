@@ -74,6 +74,8 @@ def do_scan(folder: Path | None) -> ScanResult:
     if folder is None or not folder.is_dir():
         return ScanResult(folder, None, [], running)
     s = load_save(folder)
+    if not s.is_save:  # wrong folder: say so instead of showing a healthy car
+        return ScanResult(folder, None, [], running)
     return ScanResult(folder, s, scan(s), running)
 
 
@@ -364,12 +366,15 @@ class ScannerWindow(QMainWindow):
         else:
             self.banners.remove("running")
         if res.save is None:
-            self.banners.set(
-                "notfound",
-                "warn",
-                "My Summer Car's save folder wasn't found. Use Choose save folder… to pick it.",
-                [("Choose…", self.choose_folder)],
+            self.banners.remove("missing")
+            self.banners.remove("partial")
+            text = (
+                f"No My Summer Car save files in {res.folder}. Use Choose save folder… to pick "
+                "the right one."
+                if res.folder is not None
+                else "My Summer Car's save folder wasn't found. Use Choose save folder… to pick it."
             )
+            self.banners.set("notfound", "warn", text, [("Choose…", self.choose_folder)])
             self._show_empty()
             self.actions.update()
             return
@@ -382,6 +387,15 @@ class ScannerWindow(QMainWindow):
             )
         else:
             self.banners.remove("missing")
+        if res.save.partial:
+            self.banners.set(
+                "partial",
+                "warn",
+                "The save looks incomplete (the game may still be writing it). The scanner "
+                "rescans by itself when the game finishes; or press Scan in a moment.",
+            )
+        else:
+            self.banners.remove("partial")
         when = (
             max(res.save.modified.values()).strftime("%a %d %b, %H:%M") if res.save.modified else ""
         )
@@ -407,6 +421,11 @@ class ScannerWindow(QMainWindow):
 
     def _show_empty(self) -> None:
         self.title.set_text("My Summer Car scanner", f"Version {__version__} · read-only")
+        for name in SYSTEMS:  # no stale colours from an earlier scan
+            b = self.systems.buttons[name]
+            b.setText(name.replace("&", "&&"))
+            b.setToolTip("")
+            b.setStyleSheet(theme.pill_css())
         self.codes.clear()
         self.codes_empty.set_message("No save scanned yet")
         self.detail.clear()

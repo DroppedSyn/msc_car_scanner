@@ -228,6 +228,40 @@ def required_parts(s: SaveData) -> Iterator[Finding]:
 
 # ---- bolt tightness --------------------------------------------------------------------------
 
+_SYSTEM_KEYWORDS = (  # first match wins; for Tightness keys without a matching required part
+    (FUEL, ("fuel", "carb")),
+    (IGNITION, ("distributor", "sparkplug")),
+    (ELECTRICAL, ("alternator", "starter", "wiring", "electrics", "battery")),
+    (COOLING, ("radiator", "waterpump")),
+    (BRAKES, ("brake", "drum", "disc", "handbrake", "clutchmaster", "clutchlining")),
+    (DRIVETRAIN, ("gear", "halfshaft", "flywheel", "clutch")),
+    (CHASSIS, ("shock", "strut", "spindle", "steering", "wishbone", "trailarm", "subframe")),
+    (
+        ENGINE,
+        (
+            "crank",
+            "piston",
+            "block",
+            "valvecover",
+            "camshaft",
+            "cylinder",
+            "oilpan",
+            "rocker",
+            "timing",
+            "headers",
+            "exhaust",
+            "engine",
+            "airfilter",
+        ),
+    ),
+)
+
+
+def system_by_keyword(name: str) -> str:
+    n = normalize(name)
+    return next((sys for sys, words in _SYSTEM_KEYWORDS if any(w in n for w in words)), BODY)
+
+
 _TIGHT = re.compile(r"^(?P<name>.+)Tightness$")
 _SIDE_SWAP = (("Left", "Right"), ("_FL", "_FR"), ("_RL", "_RR"), (" FL", " FR"), (" RL", " RR"))
 
@@ -252,9 +286,9 @@ def bolts(s: SaveData) -> Iterator[Finding]:
 
     def owner(name: str) -> tuple[Part | None, str]:
         p = by_norm.get(normalize(name))
-        if p is None:
-            return None, BODY
-        return p, system_of.get(normalize(p.base or p.name), BODY)
+        if p is not None and normalize(p.base or p.name) in system_of:
+            return p, system_of[normalize(p.base or p.name)]
+        return p, system_by_keyword(name)
 
     for name, value in sorted(tight.items()):
         part, system = owner(name)
@@ -281,15 +315,16 @@ def bolts(s: SaveData) -> Iterator[Finding]:
                 "guess",
                 ev,
             )
-    seen: set[str] = set()
+    pairs: set[frozenset[str]] = set()
     for name, value in sorted(tight.items()):
         for left, right in _SIDE_SWAP:
             if left not in name:
                 continue
             other = name.replace(left, right)
-            if other not in tight or other in seen:
+            pair = frozenset((name, other))
+            if other not in tight or pair in pairs:
                 continue
-            seen.add(name)
+            pairs.add(pair)
             ov = tight[other]
             if value != ov:
                 part, system = owner(name)
@@ -338,8 +373,9 @@ def fuel(s: SaveData) -> Iterator[Finding]:
             )
         else:
             yield Finding("F00", FUEL, Severity.INFO, f"Fuel in tank: {level:.1f}", "", "save", ev)
-    chamber = s.number("CarbChamberLevel")
-    if chamber is not None and chamber <= 0.05:
+    stock_carb = s.part("carburator")
+    chamber = s.number("CarbChamberLevel")  # the stock carburettor's float chamber
+    if chamber is not None and chamber <= 0.05 and stock_carb is not None and stock_carb.installed:
         low_tank = level is not None and level < 5
         yield Finding(
             "F02",
@@ -417,18 +453,29 @@ def electrical(s: SaveData) -> Iterator[Finding]:
         if charge is None or cap is None or cap <= 0 or b.get("Consumed") is True:
             continue
         share = charge / cap
-        where = "in the car" if b in fitted else "not in the car"
         ev = [
             (f"battery{b.number}Charge", fmt(charge)),
             (f"battery{b.number}ChargeMax", fmt(cap)),
             (f"battery{b.number}Installed", fmt(b.get("Installed"))),
         ]
+        if b not in fitted:
+            yield Finding(
+                "E06",
+                ELECTRICAL,
+                Severity.INFO,
+                f"Spare battery {b.number} (not in the car): {share:.0%} charged"
+                + (f", max {cap:.0f}" if cap < 100 else ""),
+                "Not in the car, so it doesn't affect starting. Charge it before swapping it in.",
+                "save",
+                ev,
+            )
+            continue
         if share < 0.25:
             yield Finding(
                 "E02",
                 ELECTRICAL,
-                Severity.FAULT if b in fitted else Severity.WARNING,
-                f"Battery {b.number} ({where}) is flat: {share:.0%}",
+                Severity.FAULT,
+                f"Battery {b.number} (in the car) is flat: {share:.0%}",
                 "Charge it (charger in the garage, or swap it into a running car so the "
                 "alternator charges it). Players say Charge/ChargeMax is roughly volts x 10.",
                 "community",
@@ -439,7 +486,7 @@ def electrical(s: SaveData) -> Iterator[Finding]:
                 "E02",
                 ELECTRICAL,
                 Severity.WARNING,
-                f"Battery {b.number} ({where}) is low: {share:.0%}",
+                f"Battery {b.number} (in the car) is low: {share:.0%}",
                 "It may struggle to crank. Charge it.",
                 "guess",
                 ev,
@@ -449,7 +496,7 @@ def electrical(s: SaveData) -> Iterator[Finding]:
                 "E02",
                 ELECTRICAL,
                 Severity.INFO,
-                f"Battery {b.number} ({where}): {share:.0%} charged",
+                f"Battery {b.number} (in the car): {share:.0%} charged",
                 "Charge looks fine in the save. (The charger's gauge is easy to read the "
                 "wrong way round.)",
                 "save",
@@ -751,54 +798,77 @@ WHEEL_NUTS = 4  # Satsuma wheels have 4 nuts; a fully tightened wheel reads 4 x 
 
 def wheels(s: SaveData) -> Iterator[Finding]:
     found: dict[str, dict[str, float]] = {}
+    corner: dict[str, str] = {}
     for k, v in s.values.get(MAIN, {}).items():
         m = _WHEEL.match(k)
-        n = _num(v)
-        if m and n is not None:
-            found.setdefault(f"{m['type']} {m['num']}", {})[m["field"]] = n
-    if not found:
+        if not m:
+            continue
+        w = f"{m['type']} {m['num']}"
+        if m["field"] == "Corner" and isinstance(v, str):
+            corner[w] = v
+        elif (n := _num(v)) is not None:
+            found.setdefault(w, {})[m["field"]] = n
+    if not found and not corner:
         return
-    mounted = {w: f for w, f in found.items() if f.get("Tightness", 0) > 0}
-    if len(mounted) < 4:
-        yield Finding(
-            "W01",
-            WHEELS,
-            Severity.WARNING,
-            f"Only {len(mounted)} wheels have tightened nuts",
-            "The car needs 4 wheels with all nuts tightened. (The save doesn't say which wheel "
-            "is mounted, so a wheel that sits on the hub with loose nuts counts as missing.)",
-            "guess",
-            [
-                (f"wheel_{w.replace(' ', '')}Tightness", fmt(f.get("Tightness", 0)))
-                for w, f in found.items()
-            ],
-        )
+    if corner:  # the save says where each wheel is mounted ("FL", ...; "" = not on the car)
+        mounted = {w: found.get(w, {}) for w, c in corner.items() if c}
+        names = {w: f"{w} ({corner[w]})" for w in mounted}
+        if len(mounted) < 4:
+            yield Finding(
+                "W01",
+                WHEELS,
+                Severity.FAULT,
+                f"Only {len(mounted)} wheels on the car",
+                "The car needs a wheel on every corner.",
+                "save",
+                [(f"wheel_{_wk(w)}Corner", c or "(none)") for w, c in sorted(corner.items())],
+            )
+    else:  # no Corner keys in this save: guess from the wheel nuts
+        mounted = {w: f for w, f in found.items() if f.get("Tightness", 0) > 0}
+        names = {w: w for w in mounted}
+        if len(mounted) < 4:
+            yield Finding(
+                "W01",
+                WHEELS,
+                Severity.WARNING,
+                f"Only {len(mounted)} wheels have tightened nuts",
+                "The car needs 4 wheels with all nuts tightened.",
+                "guess",
+                [
+                    (f"wheel_{_wk(w)}Tightness", fmt(f.get("Tightness", 0)))
+                    for w, f in found.items()
+                ],
+            )
     for w, f in sorted(mounted.items()):
-        t = f["Tightness"]
-        if t < WHEEL_NUTS * BOLT:
+        t = f.get("Tightness")
+        if t is not None and t < WHEEL_NUTS * BOLT:
             yield Finding(
                 "W02",
                 WHEELS,
-                Severity.WARNING,
-                f"Wheel {w}: loose wheel nuts",
+                Severity.FAULT if t == 0 else Severity.WARNING,
+                f"Wheel {names[w]}: loose wheel nuts",
                 f"Tightness {fmt(t)} of {WHEEL_NUTS * BOLT:g}: tighten all {WHEEL_NUTS} nuts.",
                 "guess",
-                [(f"wheel_{w.replace(' ', '')}Tightness", fmt(t))],
+                [(f"wheel_{_wk(w)}Tightness", fmt(t))],
             )
     wear = {w: f["TireWear"] for w, f in mounted.items() if "TireWear" in f}
     if wear:
+        spread = max(wear.values()) - min(wear.values()) > 30
         yield Finding(
             "W03",
             WHEELS,
-            Severity.CHECK if max(wear.values()) - min(wear.values()) > 30 else Severity.INFO,
-            "Tyre wear differs a lot between wheels"
-            if max(wear.values()) - min(wear.values()) > 30
-            else "Tyre wear readings",
-            "Raw tyre wear of the wheels with tightened nuts. Whether low means new or worn isn't "
-            "verified; a big spread means some tyres are in very different shape from others.",
+            Severity.CHECK if spread else Severity.INFO,
+            "Tyre wear differs a lot between wheels" if spread else "Tyre wear readings",
+            "Raw tyre wear of the mounted wheels. Whether low means new or worn isn't verified; "
+            "a big spread means some tyres are in very different shape from others.",
             "guess",
-            [(f"wheel_{w.replace(' ', '')}TireWear", fmt(v)) for w, v in sorted(wear.items())],
+            [(f"wheel_{_wk(w)}TireWear ({names[w]})", fmt(v)) for w, v in sorted(wear.items())],
         )
+
+
+def _wk(w: str) -> str:
+    """'steel 1' -> 'steel1' (as in the save keys)."""
+    return w.replace(" ", "")
 
 
 # ---- steering, body --------------------------------------------------------------------------
@@ -872,7 +942,24 @@ RULES: tuple[Callable[[SaveData], Iterator[Finding]], ...] = (
 
 
 def scan(s: SaveData) -> list[Finding]:
-    """All findings, most severe first, then by system order and code."""
+    """All findings, most severe first, then by system order and code.
+
+    A save file that doesn't parse to its end (the game was still writing it) would make missing
+    keys look like missing parts, so only that is reported then.
+    """
+    if s.partial:
+        return [
+            Finding(
+                "Z01",
+                BODY,
+                Severity.WARNING,
+                f"Save file incomplete: {', '.join(s.partial)}",
+                "The file ends early or is garbled (the game may still be saving it). Scan again "
+                "in a moment. No other checks were run, to avoid false faults.",
+                "save",
+                [(name, "incomplete") for name in s.partial],
+            )
+        ]
     out = [f for rule in RULES for f in rule(s)]
     order = {name: i for i, name in enumerate(SYSTEMS)}
     out.sort(key=lambda f: (-f.severity, order.get(f.system, 99), f.code, f.title))

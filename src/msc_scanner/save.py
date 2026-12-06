@@ -72,8 +72,14 @@ class SaveData:
     values: dict[str, dict[str, es2.Scalar]]  # file name -> key -> scalar
     modified: dict[str, datetime]  # file name -> last write time (local)
     missing: list[str]  # expected files that aren't there
+    partial: list[str]  # files that don't parse to the end (truncated/garbled: game mid-save?)
     parts: dict[str, Part]  # part key -> Part
     items: dict[str, list[Item]]  # item kind -> items, by number
+
+    @property
+    def is_save(self) -> bool:
+        """False if neither save file is there (wrong folder)."""
+        return len(self.missing) < len(FILES)
 
     def main(self, key: str) -> es2.Scalar | None:
         """A value from the main save file."""
@@ -101,9 +107,10 @@ def _split_side(name: str, tag: str) -> tuple[str, str]:
     """(base, side) from a name and its tag: 'strut fl'+'xxxxx' or 'shock absorber'+'rlxxx'."""
     if tag.endswith("xxx") and tag[:2] in _SIDES:
         return name, tag[:2]
-    words = name.rsplit(" ", 1)
-    if len(words) == 2 and words[1] in _SIDES:
-        return words[0], words[1]
+    words = name.split(" ")
+    sides = [w for w in words if w in _SIDES]
+    if len(sides) == 1:  # "strut fl" or "strut fl rally"
+        return " ".join(w for w in words if w != sides[0]), sides[0]
     return name, ""
 
 
@@ -155,6 +162,7 @@ def load_save(folder: Path) -> SaveData:
     values: dict[str, dict[str, es2.Scalar]] = {}
     modified: dict[str, datetime] = {}
     missing: list[str] = []
+    partial: list[str] = []
     for name in FILES:
         path = folder / name
         try:
@@ -164,12 +172,15 @@ def load_save(folder: Path) -> SaveData:
             missing.append(name)
             continue
         values[name] = es2.read_scalars(data)
+        if not es2.parses_completely(data):
+            partial.append(name)
         modified[name] = datetime.fromtimestamp(mtime, UTC).astimezone()
     return SaveData(
         folder=folder,
         values=values,
         modified=modified,
         missing=missing,
+        partial=partial,
         parts=build_parts(values.get(MAIN, {})),
         items=build_items(values.get(ITEMS, {})),
     )
