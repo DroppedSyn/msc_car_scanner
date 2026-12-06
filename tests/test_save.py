@@ -45,3 +45,18 @@ def test_missing_and_garbage_files(tmp_path) -> None:
     (d / "items.txt").write_bytes(b"")
     s = load_save(d)
     assert s.missing == [] and s.parts == {}
+
+
+def test_side_in_a_word_tag(tmp_path) -> None:
+    from msc_scanner.save import build_parts
+
+    parts = build_parts(
+        {
+            "rearlight(leftx)Installed": True,
+            "rearlight(right)Installed": True,
+            "headlight left(Clone)Installed": True,
+        }
+    )
+    assert parts["rearlight(leftx)"].name == "rearlight (left)"
+    assert parts["rearlight(right)"].side == "right"
+    assert parts["headlight left(Clone)"].base == "headlight left"  # a name, not a side

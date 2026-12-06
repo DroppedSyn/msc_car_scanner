@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from msc_scanner import __version__
+from msc_scanner.baseline import Baseline, load_baseline
 from msc_scanner.electrical import Circuit, Link, Status, circuits
 from msc_scanner.report import summary_line, text_report
 from msc_scanner.rules import SYSTEMS, Finding, Severity, fmt, scan, system_status
@@ -67,6 +68,7 @@ class ScanResult:
     findings: list[Finding]
     running: bool
     circuits: list[Circuit] = field(default_factory=list)
+    baseline: Baseline | None = None
 
 
 def do_scan(folder: Path | None) -> ScanResult:
@@ -78,7 +80,8 @@ def do_scan(folder: Path | None) -> ScanResult:
     s = load_save(folder)
     if not s.is_save:  # wrong folder: say so instead of showing a healthy car
         return ScanResult(folder, None, [], running)
-    return ScanResult(folder, s, scan(s), running, circuits(s))
+    baseline = load_baseline()  # re-read each scan: edits to the file show on the next scan
+    return ScanResult(folder, s, scan(s, baseline), running, circuits(s), baseline)
 
 
 class ScannerWindow(QMainWindow):
@@ -339,7 +342,9 @@ class ScannerWindow(QMainWindow):
         if self.result is None or self.result.save is None:
             return
         QGuiApplication.clipboard().setText(
-            text_report(self.result.save, self.result.findings, verbose=True)
+            text_report(
+                self.result.save, self.result.findings, verbose=True, baseline=self.result.baseline
+            )
         )
         self.statusBar().showMessage("Report copied to the clipboard", 4000)
 
