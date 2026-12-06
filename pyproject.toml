@@ -7,6 +7,8 @@ name = "msc-scanner"
 dynamic = ["version"]
 description = "Read-only 'OBD2 scanner' for My Summer Car saves: trouble codes, parts, live data"
 readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.14"
 dependencies = ["PySide6>=6.10,<7"]
 

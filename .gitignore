@@ -1,5 +1,31 @@
+# Python / virtual environment
 .venv/
+venv/
 __pycache__/
-*.pyc
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# Tool caches and reports
 .pytest_cache/
 .ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Editors and OS
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store
+
+# Never commit real game saves (tests build synthetic ones in code)
+defaultES2File.txt
+items.txt
+meshsave.txt
+graveyard.txt
+trophies.txt
+options.txt
+steam_autocloud.vdf
