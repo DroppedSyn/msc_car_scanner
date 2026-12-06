@@ -131,8 +131,9 @@ code, what you saw in the game, and (if you like) the `--report -v` output.
 | F | Fuel tank level, fuel in the carburettor, carburettor dirt, fuel system parts; F06 carburettor vs your baseline |
 | E, E10–E16 | Battery in the car (charge, capacity), then each electrical circuit: terminals and cables (per bolt), wires, starter, alternator, belt, regulator, 7 fuses, headlights and bulbs, rear lights, dashboard and gauges |
 | I | Spark plugs (count, tightness, duplicate socket), distributor, timing reading; I05 timing vs your baseline |
-| N | Engine parts, oil level, oil filter, valve clearances, wear readings; N41 head gasket worn, N42 wear since the previous save, N43 head gasket leaking coolant |
-| C | Radiator, hoses, water pump, coolant level, radiator fan; C22 coolant lost since the previous save |
+| N | Engine parts, oil level, oil filter, valve clearances, wear readings; N41 head gasket worn, N42 wear since the previous save, N43 head gasket leaking coolant, N44 pistons/crankshaft/rocker shaft nearly worn out |
+| E30, F30, D30 | Starter / alternator, fuel pump, clutch / gearbox nearly worn out (wear ≤ 10) or worn out (≤ 0) |
+| C | Radiator, hoses, water pump, coolant level, radiator fan; C22 coolant lost since the previous save; C30 water pump wear; C31 overheating risk (every cause in one line: coolant, head gasket, oil, water pump, hoses, fan belt, fan) |
 | D, S, B | Drivetrain, steering & suspension (incl. wheel alignment), brakes & clutch and their fluids |
 | W | A wheel on every corner, loose wheel nuts, tyre wear spread |
 | T | Fasteners: installed parts with nothing tightened, exactly which bolts are loose, left/right mismatches, T04 any other part not bolted down |
