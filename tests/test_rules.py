@@ -190,13 +190,13 @@ def test_bolt_tightness(tmp_path) -> None:
         main={
             "GrilleTightness": 0.0,  # installed, nothing tightened
             "FuelpumpTightness": 12.0,  # a bolt half-way
-            "HeadlightLeft1Tightness": 8.0,  # right side is 16
+            "Fender_LeftTightness": 32.0,  # right side is 40
         },
     )
     got = problems(findings)
     assert ("T01", "grille: installed but no bolt or screw tightened") in got
     assert ("T02", "fuel pump: a bolt is only partly tightened") in got
-    assert ("T03", "headlight left 1: fewer bolts tightened than the other side") in got
+    assert ("T03", "fender left: fewer bolts tightened than the other side") in got
     t02 = next(f for f in findings if f.code == "T02")
     assert t02.system == "Fuel"  # mapped to the part's system
 
@@ -230,7 +230,7 @@ def test_chassis_and_body(tmp_path) -> None:
     )
     assert any(c == "S20" for c, _t in got)
     assert ("X01", "Windshield is broken") in got
-    assert ("X03", "Headlight left missing") in got
+    assert ("E15", "Lights: left headlight not installed") in got
 
 
 def test_empty_save_does_not_crash(tmp_path) -> None:

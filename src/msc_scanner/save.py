@@ -76,6 +76,7 @@ class SaveData:
     bolts: dict[str, list[int]]  # "<Name>Bolts" lists: name -> tightness of each bolt (8 = tight)
     parts: dict[str, Part]  # part key -> Part
     items: dict[str, list[Item]]  # item kind -> items, by number
+    cache: dict = field(default_factory=dict)  # derived data (e.g. circuits), computed once
 
     @property
     def is_save(self) -> bool:
@@ -170,7 +171,7 @@ def read_bolts(data: bytes) -> dict[str, list[int]]:
         if items is None:
             continue
         vals = [int(m[1]) for it in items if (m := _BOLT.match(it))]
-        if len(vals) == len(items):
+        if items and len(vals) == len(items):  # empty list: no fasteners, nothing to check
             out[e.key[: -len("Bolts")]] = vals
     return out
 

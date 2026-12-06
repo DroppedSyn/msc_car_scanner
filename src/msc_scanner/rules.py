@@ -16,7 +16,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from enum import IntEnum
 
-from msc_scanner.electrical import Status, circuits
+from msc_scanner.electrical import CIRCUIT_BOLT_NAMES, Status, circuits
 from msc_scanner.save import MAIN, Part, SaveData, normalize
 
 FUEL = "Fuel"
@@ -279,7 +279,7 @@ def bolts(s: SaveData) -> Iterator[Finding]:
             return p, system_of[normalize(p.base or p.name)]
         return p, system_by_keyword(name)
 
-    names = sorted((set(tight) | set(s.bolts)) - IGNORED_BOLT_LISTS)
+    names = sorted((set(tight) | set(s.bolts)) - IGNORED_BOLT_LISTS - CIRCUIT_BOLT_NAMES)
     for name in names:
         if name.startswith("wheel_"):
             continue  # the wheels rule handles wheel nuts
@@ -334,8 +334,10 @@ def bolts(s: SaveData) -> Iterator[Finding]:
                 continue
             other = name.replace(left, right)
             pair = frozenset((name, other))
-            if other not in tight or pair in pairs:
+            if other not in tight or pair in pairs or pair & CIRCUIT_BOLT_NAMES:
                 continue
+            if name in s.bolts or other in s.bolts:
+                continue  # per-bolt data: T01/T02 already name the loose bolts
             pairs.add(pair)
             ov = tight[other]
             if value != ov:
@@ -876,18 +878,6 @@ def body(s: SaveData) -> Iterator[Finding]:
             "save",
             [("CarInspected", "False")],
         )
-    for side in ("left", "right"):
-        p = s.part(f"headlight {side}")
-        if p is not None and p.installed is False:
-            yield Finding(
-                "X03",
-                BODY,
-                Severity.CHECK,
-                f"Headlight {side} missing",
-                "Needed for the inspection and for driving at night.",
-                "save",
-                _ev(p),
-            )
 
 
 CIRCUIT_CODES = {

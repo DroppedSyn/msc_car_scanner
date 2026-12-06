@@ -107,3 +107,107 @@ def test_no_electrical_data_is_no_data(tmp_path) -> None:
     d.mkdir()
     for c in circuits(load_save(d)):
         assert not c.first_problem, c.verdict
+
+
+# ---- regressions from the second code review ---------------------------------------------------
+
+
+def _with_lists(tmp_path, lists: dict[str, list[str]], **kw):
+    from tests.builders.es2_builder import ES2Writer
+
+    d = make_car_save(tmp_path / "save", **kw)
+    w = ES2Writer()
+    for key, items in lists.items():
+        w.string_list(key, items)
+    (d / "defaultES2File.txt").write_bytes((d / "defaultES2File.txt").read_bytes() + w.to_bytes())
+    return load_save(d)
+
+
+def codes_of(s):
+    return [(f.code, f.title) for f in scan(s) if f.severity > Severity.INFO]
+
+
+def test_fully_unbolted_headlight_and_cable_get_a_code(tmp_path) -> None:
+    s = _with_lists(
+        tmp_path,
+        {"HeadlightLeft1Bolts": ["int(0)", "int(0)"], "WiringBatteryPlusBolts": ["int(0)"]},
+    )
+    got = codes_of(s)
+    assert ("E15", "Lights: left headlight bolt 1, 2 of 2 not tight") in got
+    assert ("E10", "Power supply: battery + terminal bolt 1 of 1 not tight") in got
+    assert not any(c.startswith("T") for c, _t in got)  # reported once, by the circuit
+
+
+def test_damaged_headlight_is_reported(tmp_path) -> None:
+    got = codes_of(load(tmp_path, main={"headlight left(Clone)Damaged": True}))
+    assert got == [("E15", "Lights: left headlight damaged")]
+
+
+def test_ignition_wire_reported_once(tmp_path) -> None:
+    got = codes_of(load(tmp_path, main={"wiring_ignition(xxxxx)Installed": False}))
+    assert got == [("E11", "Starting (cranking): ignition switch wire not connected")]
+
+
+@pytest.mark.parametrize(
+    ("main", "expected"),
+    [
+        (
+            {"StarterTightness": 0.0, "starter(Clone)Bolted": False},
+            [("E11", "Starting (cranking): starter motor not bolted down")],
+        ),
+        (
+            {"WiringStarterTightness": 4.0},
+            [("E11", "Starting (cranking): starter cable tightness 4 of 8")],
+        ),
+    ],
+)
+def test_no_double_report_without_bolt_lists(tmp_path, main, expected) -> None:
+    assert codes_of(load(tmp_path, main=main)) == expected
+
+
+def test_missing_keys_are_no_data_not_faults(tmp_path) -> None:
+    s = load(tmp_path, drop=("starter(Clone)Installed", "fuseholder03Fuse"))
+    assert codes_of(s) == []
+    cs = by_key(s)
+    assert cs["starting"].status == Status.UNKNOWN and "starter motor" in cs["starting"].verdict
+    assert cs["fuses"].verdict == "No data: fuse 3"
+
+
+def test_no_t03_when_per_bolt_data_exists(tmp_path) -> None:
+    s = _with_lists(
+        tmp_path,
+        {"Fender_LeftBolts": ["int(8)"] * 4 + ["int(0)"], "Fender_RightBolts": ["int(8)"] * 5},
+        main={"Fender_LeftTightness": 32.0},
+    )
+    got = codes_of(s)
+    assert ("T02", "fender left: 1 of 5 bolts not tight (bolt 5)") in got
+    assert not any(c == "T03" for c, _t in got)
+
+
+def test_empty_bolt_list_is_not_untightened(tmp_path) -> None:
+    s = _with_lists(tmp_path, {"AirfilterBolts": []})
+    assert "Airfilter" not in s.bolts and codes_of(s) == []
+
+
+def test_partial_save_has_no_circuits(tmp_path) -> None:
+    d = make_car_save(tmp_path / "save")
+    data = (d / "defaultES2File.txt").read_bytes()
+    (d / "defaultES2File.txt").write_bytes(data[: len(data) // 2])
+    assert circuits(load_save(d)) == []
+
+
+def test_missing_items_file_is_not_ok(tmp_path) -> None:
+    d = make_car_save(tmp_path / "save")
+    (d / "items.txt").unlink()
+    cs = by_key(load_save(d))
+    assert cs["power"].status == Status.UNKNOWN and cs["power"].verdict == "No data: battery"
+    assert cs["fuses"].status == Status.UNKNOWN
+
+
+def test_wires_with_another_tag_are_found(tmp_path) -> None:
+    s = load(
+        tmp_path,
+        main={"wiring_coil(Clone)Installed": False},
+        drop=("wiring_coil(xxxxx)Installed", "wiring_coil(xxxxx)Bolted"),
+    )
+    assert ("E12", "Ignition (spark): ignition coil wire not connected") in codes_of(s)

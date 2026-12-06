@@ -36,6 +36,8 @@ TIGHTNESS = {  # <Name>Tightness values of a healthy car (multiples of 8)
     "HeadlightLeft1Tightness": 16.0,
     "HeadlightRight1Tightness": 16.0,
     "GrilleTightness": 16.0,
+    "Fender_LeftTightness": 40.0,
+    "Fender_RightTightness": 40.0,
 }
 
 
