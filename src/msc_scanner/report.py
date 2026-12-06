@@ -4,6 +4,7 @@ import json
 from dataclasses import asdict
 
 from msc_scanner import __version__
+from msc_scanner.baseline import Baseline
 from msc_scanner.electrical import circuits
 from msc_scanner.rules import SYSTEMS, Finding, Severity, scan, system_status
 from msc_scanner.save import SaveData
@@ -27,9 +28,16 @@ def summary_line(s: SaveData, findings: list[Finding]) -> str:
     return " · ".join(bits)
 
 
-def text_report(s: SaveData, findings: list[Finding] | None = None, verbose: bool = False) -> str:
-    findings = scan(s) if findings is None else findings
+def text_report(
+    s: SaveData,
+    findings: list[Finding] | None = None,
+    verbose: bool = False,
+    baseline: Baseline | None = None,
+) -> str:
+    findings = scan(s, baseline) if findings is None else findings
     lines = [f"My Summer Car scanner {__version__} · {s.folder}"]
+    if baseline is not None and baseline.path is not None:
+        lines.append(f"Tuning baseline: {baseline.path}")
     if s.missing:
         lines.append(f"Missing save files: {', '.join(s.missing)}")
     lines.append(summary_line(s, findings))

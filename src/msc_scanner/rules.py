@@ -7,7 +7,8 @@ Ground rules (learned the hard way, see README "How sure are the codes?"):
     "community"  meaning or threshold from player reports / wikis, not verified by us
     "guess"      a heuristic we picked; treat it as a hint
 - Don't flag known noise: every `wiring_*` part reports Bolted=False even when it works (wires clip
-  on), and parts without bolts (timing chain, coil springs) report it too.
+  on), and parts without bolts (timing chain, coil springs, fuel tank pipe, AFR gauge) report it
+  too (`NO_BOLTS`).
 - Missing keys mean "this save/game version doesn't have it": skip, never invent a fault.
 """
 
@@ -16,7 +17,8 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from enum import IntEnum
 
-from msc_scanner.electrical import CIRCUIT_BOLT_NAMES, Status, circuits
+from msc_scanner.baseline import SETTINGS, Baseline, current_value, load_baseline
+from msc_scanner.electrical import CIRCUIT_BOLT_NAMES, CIRCUIT_PARTS, Status, circuits
 from msc_scanner.save import MAIN, Part, SaveData, normalize
 
 FUEL = "Fuel"
@@ -157,8 +159,16 @@ REQUIRED: tuple[Req, ...] = (
     (BRAKES, "B13", "clutch master cylinder", ("clutch master cylinder",)),
     (BRAKES, "B13", "clutch lining", ("clutch lining",)),
 )
-# Parts that report Bolted=False although they have no bolts (seen in a working car's save).
-NO_BOLTS = {"timing chain", "coil spring", "long coil spring", "coil spring rally"}
+# Parts that report Bolted=False although they have no bolts (seen in a working car's save, or
+# confirmed by the player in the game).
+NO_BOLTS = {
+    "timing chain",
+    "coil spring",
+    "long coil spring",
+    "coil spring rally",
+    "fuel tank pipe",  # the filler pipe: no fasteners
+    "fuel mixture gauge",  # the AFR gauge: no fasteners
+}
 IGNORED_BOLT_LISTS = {"MotorHoist"}  # garage tools, not car parts
 BOLT = 8.0  # one fully tightened bolt adds 8 to a part's <Name>Tightness value
 
@@ -220,7 +230,10 @@ def required_parts(s: SaveData) -> Iterator[Finding]:
 _SYSTEM_KEYWORDS = (  # first match wins; for Tightness keys without a matching required part
     (FUEL, ("fuel", "carb")),
     (IGNITION, ("distributor", "sparkplug")),
-    (ELECTRICAL, ("alternator", "starter", "wiring", "electrics", "battery")),
+    (
+        ELECTRICAL,
+        ("alternator", "starter", "wiring", "electrics", "battery", "light", "radio", "gauge"),
+    ),
     (COOLING, ("radiator", "waterpump")),
     (BRAKES, ("brake", "drum", "disc", "handbrake", "clutchmaster", "clutchlining")),
     (DRIVETRAIN, ("gear", "halfshaft", "flywheel", "clutch")),
@@ -356,6 +369,34 @@ def bolts(s: SaveData) -> Iterator[Finding]:
                 )
 
 
+def unbolted(s: SaveData) -> Iterator[Finding]:
+    """Any other installed part the save marks as not bolted down (T04).
+
+    Skips: required parts (checked by `required_parts`), parts with bolt data (T01/T02 are more
+    precise), electrical circuit parts (the circuit scan reports them), wires and `NO_BOLTS`.
+    """
+    required = {normalize(alt) for _sys, _c, _l, alts in REQUIRED for alt in alts}
+    with_bolt_data = {normalize(n) for n in set(_tightness(s)) | set(s.bolts)}
+    skip = required | {normalize(n) for n in NO_BOLTS | CIRCUIT_PARTS}
+    for p in sorted(s.parts.values(), key=lambda p: p.key):
+        base = p.base or p.name
+        if not p.installed or p.bolted is not False or base.startswith("wiring_"):
+            continue
+        if normalize(base) in skip or p.norm in with_bolt_data or normalize(base) in with_bolt_data:
+            continue
+        yield Finding(
+            "T04",
+            system_by_keyword(base),
+            Severity.CHECK,
+            f"{p.name}: not bolted down",
+            "The save marks this part as installed but not bolted. Tighten its bolts or screws. "
+            "If it has none (it just clips on), it's noise: please report it so the scanner can "
+            "ignore it.",
+            "save",
+            _ev(p),
+        )
+
+
 # ---- fuel --------------------------------------------------------------------------------------
 
 
@@ -433,17 +474,6 @@ def fuel(s: SaveData) -> Iterator[Finding]:
                 "save",
                 [(f"{carb.key}IdleAdjust", fmt(idle))],
             )
-    pipe = s.part("fuel tank pipe")
-    if pipe and pipe.installed and pipe.bolted is False:
-        yield Finding(
-            "F04",
-            FUEL,
-            Severity.CHECK,
-            "Fuel tank pipe not tightened",
-            "Tighten the fuel tank pipe before refuelling so nothing leaks.",
-            "save",
-            _ev(pipe),
-        )
 
 
 # ---- electrical ------------------------------------------------------------------------------
@@ -477,9 +507,10 @@ def electrical(s: SaveData) -> Iterator[Finding]:
                 "E06",
                 ELECTRICAL,
                 Severity.INFO,
-                f"Spare battery {b.number} (not in the car): {share:.0%} charged"
+                f"Battery {b.number} (not in the car): {share:.0%} charged"
                 + (f", max {cap:.0f}" if cap < 100 else ""),
-                "Not in the car, so it doesn't affect starting. Charge it before swapping it in.",
+                "Not in the car right now (a spare, or out for charging), so it doesn't affect "
+                "starting. Charge it before putting it in.",
                 "save",
                 ev,
             )
@@ -690,10 +721,11 @@ def engine(s: SaveData) -> Iterator[Finding]:
             ENGINE,
             Severity.INFO,
             f"Wear readings (lowest: {lowest})",
-            "Raw wear values from the save. What the numbers mean isn't known: spark plugs read "
-            "about 96-100 while a newly bought alternator belt reads 0, so a low value is not "
-            "necessarily bad. Compare a part's value over time instead.",
-            "guess",
+            "Raw wear values from the save. They count down as a part wears: in two saves 20 "
+            "minutes of running apart every reading fell (a pinging engine took the head gasket "
+            "from 10.8 to 8.1), and new spark plugs read about 100. The scale beyond that isn't "
+            "known; watch for a part that drops fast between saves.",
+            "community",
             [(k, fmt(w)) for w, k, _l in worn],
         )
 
@@ -924,6 +956,46 @@ def electrical_circuits(s: SaveData) -> Iterator[Finding]:
             )
 
 
+def tuning(s: SaveData, baseline: Baseline) -> Iterator[Finding]:
+    """Compare the tuning settings with the user's baseline file (I05 / F06, Z02)."""
+    if baseline.error:
+        yield Finding(
+            "Z02",
+            BODY,
+            Severity.CHECK,
+            "Tuning baseline file has a problem",
+            f'{baseline.error}. Fix or recreate the file (see the README, "Tuning baseline").',
+            "save",
+            [("baseline file", str(baseline.path))],
+        )
+    for st in SETTINGS:
+        want = baseline.values.get(st.key)
+        have = current_value(s, st)
+        if want is None or have is None:
+            continue
+        ev = [(f"{s.part(st.part).key}{st.field}", fmt(have)), (f"baseline {st.key}", fmt(want))]
+        if abs(have - want) <= st.tolerance:
+            yield Finding(
+                st.code,
+                st.system,
+                Severity.INFO,
+                f"{st.label.capitalize()} matches your baseline ({want:g})",
+                "",
+                "save",
+                ev,
+            )
+        else:
+            yield Finding(
+                st.code,
+                st.system,
+                Severity.CHECK,
+                f"{st.label.capitalize()} moved from your baseline: {have:.1f} (baseline {want:g})",
+                f"{st.advice} If the new value runs better, update the baseline file.",
+                "save",
+                ev,
+            )
+
+
 RULES: tuple[Callable[[SaveData], Iterator[Finding]], ...] = (
     fuel,
     electrical,
@@ -936,12 +1008,15 @@ RULES: tuple[Callable[[SaveData], Iterator[Finding]], ...] = (
     body,
     required_parts,
     bolts,
+    unbolted,
     electrical_circuits,
 )
 
 
-def scan(s: SaveData) -> list[Finding]:
+def scan(s: SaveData, baseline: Baseline | None = None) -> list[Finding]:
     """All findings, most severe first, then by system order and code.
+
+    `baseline` defaults to the user's baseline file (`baseline.load_baseline()`).
 
     A save file that doesn't parse to its end (the game was still writing it) would make missing
     keys look like missing parts, so only that is reported then.
@@ -960,6 +1035,7 @@ def scan(s: SaveData) -> list[Finding]:
             )
         ]
     out = [f for rule in RULES for f in rule(s)]
+    out += tuning(s, load_baseline() if baseline is None else baseline)
     order = {name: i for i, name in enumerate(SYSTEMS)}
     out.sort(key=lambda f: (-f.severity, order.get(f.system, 99), f.code, f.title))
     return out

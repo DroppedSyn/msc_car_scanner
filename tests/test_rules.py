@@ -321,3 +321,41 @@ def test_wheels_use_the_corner_the_save_records(tmp_path) -> None:
     main["wheel_steel4Corner"] = ""
     got = problems(run(tmp_path, main=main))
     assert ("W01", "Only 3 wheels on the car") in got
+
+
+def test_unbolted_extra_parts(tmp_path) -> None:
+    findings = run(
+        tmp_path,
+        main={
+            "mudflap fl(xxxxx)Installed": True,
+            "mudflap fl(xxxxx)Bolted": False,
+            "radio(Clone)Installed": True,
+            "radio(Clone)Bolted": True,
+            "back panel(Clone)Installed": False,  # not fitted: not a problem
+            "back panel(Clone)Bolted": False,
+            # no fasteners at all (confirmed in the game): never flagged
+            "fuel tank pipe(xxxxx)Bolted": False,
+            "fuel mixture gauge(Clone)Installed": True,
+            "fuel mixture gauge(Clone)Bolted": False,
+            "wiring_gauge_afr(xxxxx)Installed": True,
+            "wiring_gauge_afr(xxxxx)Bolted": False,
+        },
+    )
+    t04 = [f for f in findings if f.code == "T04"]
+    assert [(f.title, f.severity) for f in t04] == [
+        ("mudflap (front left): not bolted down", Severity.CHECK)
+    ]
+    assert problems(findings) == {("T04", t04[0].title)}
+
+
+def test_unbolted_skips_parts_with_bolt_data_or_circuits(tmp_path) -> None:
+    findings = run(
+        tmp_path,
+        main={
+            "grille(Clone)Installed": True,
+            "grille(Clone)Bolted": False,  # GrilleTightness = 16 in the healthy car: bolts win
+            "clock gauge(Clone)Installed": True,
+            "clock gauge(Clone)Bolted": False,  # the dash circuit reports this one
+        },
+    )
+    assert not [f for f in findings if f.code == "T04"]

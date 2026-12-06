@@ -11,7 +11,8 @@ REPO = Path(__file__).resolve().parents[1]
 
 @pytest.fixture(autouse=True)
 def _isolate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Point Steam detection at an empty scratch folder and drop any save-dir override."""
+    """Empty scratch Steam folder, no save-dir override, no tuning baseline file."""
     monkeypatch.setenv("MSC_SCANNER_STEAM_ROOTS", str(tmp_path / "no-steam"))
     monkeypatch.delenv("MSC_SCANNER_SAVE_DIR", raising=False)
+    monkeypatch.setenv("MSC_SCANNER_BASELINE", str(tmp_path / "no-baseline.toml"))
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")

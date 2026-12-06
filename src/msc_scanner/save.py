@@ -21,6 +21,10 @@ _BARE_SIDE = re.compile(r"^(?P<base>.+?)_(?P<side>fl|fr|rl|rr)$")
 # "spark plug3Installed", "battery1Charge", "oil filter1Dirt"
 _ITEM_KEY = re.compile(r"^(?P<name>[a-z][a-z ]*?)(?P<num>\d+)(?P<field>[A-Z][A-Za-z0-9]*)$")
 _SIDES = {"fl": "front left", "fr": "front right", "rl": "rear left", "rr": "rear right"}
+# Sides only ever found in a tag, padded to 5 with x: 'rearlight(leftx)', 'rearlight(right)'.
+# (Not matched as words: 'headlight left' is a part name of its own.)
+_TAG_SIDES = {"left": "left", "right": "right"}
+_SIDE_NAMES = _SIDES | _TAG_SIDES
 
 
 @dataclass(slots=True)
@@ -30,7 +34,7 @@ class Part:
     key: str  # "fuel pump(Clone)", unique; the prefix of its keys in the save
     name: str  # "fuel pump", "coil spring (rear left)"
     base: str = ""  # name without the side: "coil spring"
-    side: str = ""  # "fl" / "fr" / "rl" / "rr" or ""
+    side: str = ""  # "fl" / "fr" / "rl" / "rr" / "left" / "right" or ""
     fields: dict[str, es2.Scalar] = field(default_factory=dict)
 
     @property
@@ -109,6 +113,8 @@ def _split_side(name: str, tag: str) -> tuple[str, str]:
     """(base, side) from a name and its tag: 'strut fl'+'xxxxx' or 'shock absorber'+'rlxxx'."""
     if tag.endswith("xxx") and tag[:2] in _SIDES:
         return name, tag[:2]
+    if tag.rstrip("x") in _TAG_SIDES:
+        return name, tag.rstrip("x")
     words = name.split(" ")
     sides = [w for w in words if w in _SIDES]
     if len(sides) == 1:  # "strut fl" or "strut fl rally"
@@ -122,7 +128,7 @@ def build_parts(values: dict[str, es2.Scalar]) -> dict[str, Part]:
     def get(pkey: str, base: str, side: str) -> Part:
         part = parts.get(pkey)
         if part is None:
-            name = f"{base} ({_SIDES[side]})" if side else base
+            name = f"{base} ({_SIDE_NAMES[side]})" if side else base
             part = parts[pkey] = Part(pkey, name, base, side)
         return part
 

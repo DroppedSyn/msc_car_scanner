@@ -4,6 +4,8 @@
 
 1. **Read-only.** The scanner never writes, moves or deletes anything in a save folder (or anywhere
    else). `tests/test_layering.py::test_scanner_never_writes_files` enforces this on the source.
+   The tuning baseline (`~/.config/msc_scanner/baseline.toml`) is only read; `--print-baseline`
+   prints to stdout and the user redirects it. Tests point `MSC_SCANNER_BASELINE` at nothing.
 2. **Venv only:** `.venv/bin/python`, `.venv/bin/pytest`, `.venv/bin/ruff`, `./mysummercar_scanner.sh`.
    Broken/missing venv: `./setup.sh` (or `--recreate`). Dependencies: runtime PySide6 only; dev
    pytest, pytest-qt, ruff. Adding anything needs the user's OK.
@@ -24,7 +26,8 @@
 | `src/msc_scanner/steam.py`, `vdf.py` | Find the save via Steam libraries and the Proton prefix; `/proc` game check |
 | `src/msc_scanner/save.py` | `load_save()` → `SaveData`: raw values per file, `Part`s (from `name(tag)Field` and bare `name_flField` keys, with side), numbered `Item`s from items.txt |
 | `src/msc_scanner/electrical.py` | Circuits (power, starting, ignition, fuses, charging, lights, dash, fan, extras) as ordered `Link`s with a `Status`; `rules.electrical_circuits` turns problem links into findings (links marked `reported_elsewhere` are skipped) |
-| `src/msc_scanner/rules.py` | Every check. `REQUIRED` table + per-system rule functions → `Finding`s |
+| `src/msc_scanner/rules.py` | Every check. `REQUIRED` table + per-system rule functions → `Finding`s; `scan(s, baseline)` |
+| `src/msc_scanner/baseline.py` | Tuning baseline: `SETTINGS` (timing, carburettors), `load_baseline` (TOML, never raises), `baseline_toml` |
 | `src/msc_scanner/report.py` | Text / JSON reports (CLI, Copy report) |
 | `src/msc_scanner/ui/` | The window (`window.py`); scans run off the UI thread via `uikit.workers` |
 
@@ -37,6 +40,11 @@
 - Add a test in `tests/test_rules.py` that breaks exactly that thing in the healthy car and checks
   the healthy car still has no problems.
 
-Lessons so far: `wiring_*` parts always report `Bolted=False`; the battery charger's gauge is easy to
+Lessons so far: `wiring_*` parts always report `Bolted=False`, and so do parts with no fasteners
+(`NO_BOLTS` in `rules.py`: timing chain, coil springs, fuel tank pipe, AFR gauge; the last two
+confirmed by the player in the game); rear lights use word tags (`rearlight(leftx)`, `(right)`);
+`Wear*` values count down as parts wear (a knocking engine took `WearHeadgasket` 10.8 → 8.1 in
+~20 minutes); the battery charger's gauge is easy to
 misread, so trust `batteryNCharge / batteryNChargeMax`; `<Name>Tightness` adds 8 per tightened bolt and `<Name>Bolts` lists each bolt (`int(8)` = tight); fuse
-holders read `Fuse = 1` when fine; wear values have no known scale (new belt 0, plugs ~96-100).
+holders read `Fuse = 1` when fine; wear scale unknown beyond "down = worn" (new plugs ~100, but a
+new alternator belt reads 0).

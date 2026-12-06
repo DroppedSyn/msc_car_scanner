@@ -12,7 +12,10 @@ It is **strictly read-only**: it never changes, moves or deletes anything in you
 - **Electrical circuit scan**: power supply, starting, ignition, fuse box, charging, lights, dash
   & gauges and radiator fan, each as a chain of links from the battery, showing *where* a circuit
   is broken.
-- **Per-bolt checks**: finds the one bolt you forgot ("radiator: bolt 3 of 4 not tight").
+- **Per-bolt checks**: finds the one bolt you forgot ("radiator: bolt 3 of 4 not tight"), and
+  lists every other fitted part the save marks as not bolted down.
+- **Tuning baseline**: remembers the ignition timing and carburettor settings that ran well and
+  tells you when one has moved.
 - **Parts** and **Live data** views of everything in the save, searchable.
 - **Auto-rescan** whenever the game saves; a text/JSON report for the terminal or for asking for
   help.
@@ -44,6 +47,7 @@ cd msc_car_scanner
 ./mysummercar_scanner.sh --report -v         # … with the save values behind each finding
 ./mysummercar_scanner.sh --json              # machine-readable findings
 ./mysummercar_scanner.sh --save-dir PATH     # scan another folder (e.g. a copy of a save)
+./mysummercar_scanner.sh --print-baseline    # tuning baseline from the current save (see below)
 ```
 
 My Summer Car only writes its save files when you **save or quit**, so the scanner always shows
@@ -59,6 +63,30 @@ the state of your last save. With the window open, it rescans by itself after ea
 | Parts | Every car part: installed, bolted, damaged and its other values. |
 | Live data | Every value in the save files (try filtering for `Tightness`, `Bolts`, `fuse`, `battery`). |
 | Copy report | Puts a full text report with evidence on the clipboard. |
+
+### Tuning baseline
+
+Once the engine runs well (no knocking, air/fuel ratio in the green), save the game and store its
+tuning as your baseline:
+
+```sh
+mkdir -p ~/.config/msc_scanner
+./mysummercar_scanner.sh --print-baseline > ~/.config/msc_scanner/baseline.toml
+```
+
+The file is plain text you can edit:
+
+```toml
+[tuning]
+timing = 12.6        # distributor spark angle
+carb_mixture = 14.2  # carburettor idle/mixture screw
+```
+
+Every scan then compares the save with it: **I05** (timing) and **F06** (carburettor) say
+"matches your baseline" or "moved from your baseline: 18.6 (baseline 12.6)". Settings for twin or
+racing carburettors (`twin_carb_mixture`, `racing_carb_1` … `racing_carb_4`) are checked when
+those carburettors are fitted. Use `--baseline PATH` or `MSC_SCANNER_BASELINE` for another file. The
+scanner only reads this file; it never writes it.
 
 ## How far can you trust a code?
 
@@ -77,10 +105,12 @@ Some deliberate limits:
 
 - The save has no voltages or resistances. An electrical "bad connection" means missing, not
   connected, loose or damaged. Which fuse feeds which circuit isn't recorded.
-- Values whose scale is unknown (part wear, tyre wear, ignition timing, idle screw) are shown as
-  readings, never judged.
+- Values whose scale is unknown (tyre wear, ignition timing, idle screw) are shown as readings,
+  never judged; compare timing and carburettor against your own baseline instead. Part wear
+  readings count down as parts wear, but their scale isn't known either.
 - Known noise is ignored: every wire reports "not bolted" even when it works, and parts without
-  bolts (timing chain, coil springs) report it too.
+  bolts (timing chain, coil springs, fuel tank pipe, air/fuel ratio gauge) report it too. A part
+  that clips on but isn't on that list yet shows up as a **T04** check: please report it.
 - Values a save or game version doesn't have are skipped: you get fewer codes, never invented ones.
   A save file caught half-written while the game is saving is reported as such, with no other
   checks run.
@@ -92,16 +122,16 @@ code, what you saw in the game, and (if you like) the `--report -v` output.
 
 | Codes | What is checked |
 |---|---|
-| F | Fuel tank level, fuel in the carburettor, carburettor dirt, fuel system parts, tank pipe |
+| F | Fuel tank level, fuel in the carburettor, carburettor dirt, fuel system parts; F06 carburettor vs your baseline |
 | E, E10–E16 | Battery in the car (charge, capacity), then each electrical circuit: terminals and cables (per bolt), wires, starter, alternator, belt, regulator, 7 fuses, headlights and bulbs, rear lights, dashboard and gauges |
-| I | Spark plugs (count, tightness, duplicate socket), distributor, timing reading |
+| I | Spark plugs (count, tightness, duplicate socket), distributor, timing reading; I05 timing vs your baseline |
 | N | Engine parts, oil level, oil filter, valve clearances, wear readings |
 | C | Radiator, hoses, water pump, coolant level, radiator fan |
 | D, S, B | Drivetrain, steering & suspension (incl. wheel alignment), brakes & clutch and their fluids |
 | W | A wheel on every corner, loose wheel nuts, tyre wear spread |
-| T | Fasteners: installed parts with nothing tightened, exactly which bolts are loose, left/right mismatches |
+| T | Fasteners: installed parts with nothing tightened, exactly which bolts are loose, left/right mismatches, T04 any other part not bolted down |
 | X | Windshield, inspection |
-| Z | Save file incomplete (caught mid-save) |
+| Z | Save file incomplete (caught mid-save), Z02 tuning baseline file unreadable |
 
 ## Development
 
@@ -110,7 +140,8 @@ code, what you saw in the game, and (if you like) the `--report -v` output.
 ```
 
 - `src/msc_scanner/`: `save.py` reads the Easy Save 2 files, `rules.py` holds the checks,
-  `electrical.py` the circuit model, `ui/` the PySide6 window (the only code that imports Qt).
+  `electrical.py` the circuit model, `baseline.py` the tuning baseline, `ui/` the PySide6 window
+  (the only code that imports Qt).
 - Tests build synthetic saves in code (`tests/builders/car.py`: a healthy car that each test
   breaks in one specific way). **No real save files are ever committed.**
 - `tests/test_layering.py` enforces the architecture and that the scanner contains no

@@ -21,6 +21,12 @@ CIRCUIT_BOLT_NAMES = frozenset(
      "HeadlightLeft1", "HeadlightRight1", "WiringBatteryPlus", "WiringBatteryMinus",
      "WiringStarter"}
 )  # fmt: skip
+# Part base names the circuits report on (not bolted, damaged, ...); rules.unbolted skips these.
+CIRCUIT_PARTS = frozenset(
+    {"electrics", "starter", "distributor", "alternator", "headlight left", "headlight right",
+     "dashboard", "dashboard meters", "clock gauge", "rpm gauge", "battery_terminal_plus",
+     "battery_terminal_minus"}
+)  # fmt: skip
 FUSE_HOLDERS = 7
 FUSE_OK = 1  # every fuse in a car whose electrics work reads 1; other values are unexplained
 
