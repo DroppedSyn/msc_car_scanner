@@ -23,6 +23,7 @@
 | `src/msc_scanner/es2.py` | Tolerant, read-only Easy Save 2 reader (copied from Saver, writers removed) |
 | `src/msc_scanner/steam.py`, `vdf.py` | Find the save via Steam libraries and the Proton prefix; `/proc` game check |
 | `src/msc_scanner/save.py` | `load_save()` → `SaveData`: raw values per file, `Part`s (from `name(tag)Field` and bare `name_flField` keys, with side), numbered `Item`s from items.txt |
+| `src/msc_scanner/electrical.py` | Circuits (power, starting, ignition, fuses, charging, lights, dash, fan, extras) as ordered `Link`s with a `Status`; `rules.electrical_circuits` turns problem links into findings (links marked `reported_elsewhere` are skipped) |
 | `src/msc_scanner/rules.py` | Every check. `REQUIRED` table + per-system rule functions → `Finding`s |
 | `src/msc_scanner/report.py` | Text / JSON reports (CLI, Copy report) |
 | `src/msc_scanner/ui/` | The window (`window.py`); scans run off the UI thread via `uikit.workers` |
@@ -37,4 +38,5 @@
   the healthy car still has no problems.
 
 Lessons so far: `wiring_*` parts always report `Bolted=False`; the battery charger's gauge is easy to
-misread, so trust `batteryNCharge / batteryNChargeMax`; `<Name>Tightness` adds 8 per tightened bolt.
+misread, so trust `batteryNCharge / batteryNChargeMax`; `<Name>Tightness` adds 8 per tightened bolt and `<Name>Bolts` lists each bolt (`int(8)` = tight); fuse
+holders read `Fuse = 1` when fine; wear values have no known scale (new belt 0, plugs ~96-100).

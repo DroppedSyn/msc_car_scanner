@@ -65,7 +65,7 @@ def test_required_part_missing_damaged_loose(tmp_path) -> None:
     got = problems(findings)
     assert ("F11", "fuel pump: not installed") in got
     assert ("D12", "gearbox: damaged") in got
-    assert ("E12", "starter: not fully bolted") in got
+    assert ("E11", "Starting (cranking): starter motor not bolted down") in got
     assert ("B11", "front disc brakes (front right): not installed") in got
     assert not any("discbrake" in t and "front left" in t for _c, t in got)
 
@@ -134,9 +134,9 @@ def test_terminals_and_wiring(tmp_path) -> None:
         },
     )
     got = problems(findings)
-    assert ("E03", "battery terminal minus: not tightened") in got
-    assert ("E03", "battery terminal plus: not connected") in got
-    assert ("E04", "Wiring missing: ignition coil") in got
+    assert ("E10", "Power supply: battery - terminal connected but not tightened") in got
+    assert ("E10", "Power supply: battery + terminal not connected") in got
+    assert ("E12", "Ignition (spark): ignition coil wire not connected") in got
     assert not any("radio" in t for _c, t in got)
 
 
@@ -180,7 +180,7 @@ def test_cooling_and_brakes(tmp_path) -> None:
         )
     )
     assert ("C20", "Radiator is (nearly) empty") in got
-    assert ("C21", "Radiator fan not wired") in got
+    assert ("C21", "Radiator fan: radiator fan wire not connected") in got
     assert ("B20", "brake master cylinder: fluid low (FluidLevelR)") in got
 
 

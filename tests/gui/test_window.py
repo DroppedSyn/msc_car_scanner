@@ -83,3 +83,27 @@ def test_wrong_folder_clears_the_previous_result(qtbot, tmp_path) -> None:
     qtbot.waitUntil(lambda: "notfound" in w.banners.visible_keys(), timeout=5000)
     assert "No My Summer Car save files" in w.banners.banner("notfound").text()
     assert w.systems.buttons["Fuel"].toolTip() == "" and w.codes.topLevelItemCount() == 0
+
+
+def test_icon_loads() -> None:
+    from msc_scanner.ui.app import ICON, app_icon
+
+    assert ICON.is_file()
+    assert not app_icon().isNull() and not app_icon().pixmap(32, 32).isNull()
+
+
+def test_electrical_tab(qtbot, tmp_path) -> None:
+    w = make(qtbot, make_car_save(tmp_path / "save", main={"wiring_coil(xxxxx)Installed": False}))
+    tree = w.circuit_tree
+    tops = {
+        tree.topLevelItem(i).text(0): tree.topLevelItem(i) for i in range(tree.topLevelItemCount())
+    }
+    assert tops["Ignition (spark)"].text(2) == "Broken at: ignition coil wire"
+    assert tops["Power supply"].text(1) == "OK"
+    coil = next(
+        tops["Ignition (spark)"].child(i)
+        for i in range(tops["Ignition (spark)"].childCount())
+        if tops["Ignition (spark)"].child(i).text(0) == "ignition coil wire"
+    )
+    tree.setCurrentItem(coil)
+    assert "wiring_coil(xxxxx)Installed" in w.link_detail.toPlainText()

@@ -17,6 +17,17 @@ SIDES = {
 }
 TAGGED_SIDE = {"shock absorber", "coil spring", "discbrake"}  # side lives in the tag: (rlxxx)
 BARE = {"halfshaft", "wishbone"}  # no tag at all: halfshaft_flInstalled, IK_wishbone_frBolted
+WIRES = (
+    "battery_harness", "starter", "ignition", "coil", "ground", "alternator", "regulator",
+    "radiatorfan", "radio", "dash1", "dash2", "switch_light", "harness_headlights",
+    "headlights_left", "headlights_right", "rearlights_left", "rearlights_right", "fueltank",
+)  # fmt: skip
+OPTIONAL_WIRES = (
+    "amp_power", "amp_audio", "subwoofer_left", "subwoofer_right", "marker_left", "marker_right",
+    "gauge_extra", "gauge_afr",
+)  # fmt: skip
+ELECTRIC_PARTS = ("electrics", "alternator", "starter", "dashboard", "dashboard meters",
+                  "clock gauge")  # fmt: skip
 TIGHTNESS = {  # <Name>Tightness values of a healthy car (multiples of 8)
     "CylinderheadTightness": 80.0,
     "FuelpumpTightness": 16.0,
@@ -71,19 +82,20 @@ def healthy_values() -> tuple[dict, dict]:
     for term in ("battery_terminal_plus", "battery_terminal_minus"):
         main[f"{term}(xxxxx)Installed"] = True
         main[f"{term}(xxxxx)Bolted"] = True
-    for wire in (
-        "battery_harness",
-        "starter",
-        "ignition",
-        "coil",
-        "ground",
-        "alternator",
-        "regulator",
-        "radiatorfan",
-        "radio",
-    ):
+    for wire in WIRES:
         main[f"wiring_{wire}(xxxxx)Installed"] = True
         main[f"wiring_{wire}(xxxxx)Bolted"] = False  # wires always report this
+    for wire in OPTIONAL_WIRES:
+        main[f"wiring_{wire}(xxxxx)Installed"] = False
+        main[f"wiring_{wire}(xxxxx)Bolted"] = False
+    for name in ELECTRIC_PARTS:
+        main[f"{name}(Clone)Installed"] = True
+        main[f"{name}(Clone)Bolted"] = True
+        main[f"{name}(Clone)Damaged"] = False
+    main["rpm gauge(Clone)Installed"] = False
+    main["WiringBatteryPlusTightness"] = 8.0
+    main["WiringBatteryMinusTightness"] = 8.0
+    main["WiringStarterTightness"] = 8.0
     main["fuel tank pipe(xxxxx)Installed"] = True
     main["fuel tank pipe(xxxxx)Bolted"] = True
     main["headlight left(Clone)Installed"] = True
@@ -111,6 +123,17 @@ def healthy_values() -> tuple[dict, dict]:
         items[f"spark plug{n}Consumed"] = False
         items[f"spark plug{n}TriggerID"] = n
         items[f"spark plug{n}Tightness"] = 8.0
+    for n in range(1, 8):
+        items[f"fuseholder{n:02d}Fuse"] = 1
+        items[f"fuseholder{n:02d}SlotID"] = n - 1
+        items[f"fuseholder{n:02d}Tightness"] = 8.0
+    for n in (1, 2):
+        items[f"light bulb{n}Installed"] = True
+        items[f"light bulb{n}Consumed"] = False
+        items[f"light bulb{n}TriggerID"] = n
+        items[f"light bulb{n}Wear"] = 93.0
+    items["alternator belt1Installed"] = True
+    items["alternator belt1Wear"] = 0.0
     items["oil filter1Installed"] = True
     items["oil filter1Consumed"] = False
     items["oil filter1Tightness"] = 8.0

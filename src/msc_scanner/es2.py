@@ -130,6 +130,29 @@ def read_list_count(payload: bytes) -> int | None:
     return count if count >= 0 else None
 
 
+def read_string_list(payload: bytes) -> list[str] | None:
+    """Items of a list-of-strings payload (e.g. a part's per-bolt list), or None if it isn't one."""
+    if len(payload) < 11 or payload[0] != LIST_MARK or payload[1] != SCALAR_MARK:
+        return None
+    if payload[2:6] != HASH_STRING:
+        return None
+    count = struct.unpack_from("<i", payload, 7)[0]
+    if count < 0:
+        return None
+    out: list[str] = []
+    pos = 11
+    for _ in range(count):
+        r = read_7bit_int(payload, pos)
+        if r is None:
+            return None
+        length, pos = r
+        if pos + length > len(payload):
+            return None
+        out.append(payload[pos : pos + length].decode("utf-8", "replace"))
+        pos += length
+    return out
+
+
 def find_entry(data: bytes, key: str) -> ES2Entry | None:
     """The last entry with this key, if any."""
     found = None

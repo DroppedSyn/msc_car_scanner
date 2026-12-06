@@ -1,6 +1,6 @@
 """The scanner window: system overview, trouble codes, parts and live data. Read-only."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from PySide6.QtCore import QFileSystemWatcher, QSize, Qt, QTimer, QUrl
@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from msc_scanner import __version__
+from msc_scanner.electrical import Circuit, Link, Status, circuits
 from msc_scanner.report import summary_line, text_report
 from msc_scanner.rules import SYSTEMS, Finding, Severity, fmt, scan, system_status
 from msc_scanner.save import SaveData, load_save
@@ -65,6 +66,7 @@ class ScanResult:
     save: SaveData | None
     findings: list[Finding]
     running: bool
+    circuits: list[Circuit] = field(default_factory=list)
 
 
 def do_scan(folder: Path | None) -> ScanResult:
@@ -76,7 +78,7 @@ def do_scan(folder: Path | None) -> ScanResult:
     s = load_save(folder)
     if not s.is_save:  # wrong folder: say so instead of showing a healthy car
         return ScanResult(folder, None, [], running)
-    return ScanResult(folder, s, scan(s), running)
+    return ScanResult(folder, s, scan(s), running, circuits(s))
 
 
 class ScannerWindow(QMainWindow):
@@ -116,6 +118,7 @@ class ScannerWindow(QMainWindow):
 
         self.tabs = QTabWidget()
         self.tabs.addTab(self._build_codes_tab(), "Trouble codes")
+        self.tabs.addTab(self._build_electrical_tab(), "Electrical")
         self.tabs.addTab(self._build_parts_tab(), "Parts")
         self.tabs.addTab(self._build_live_tab(), "Live data")
         lay.addWidget(self.tabs, 1)
@@ -170,6 +173,26 @@ class ScannerWindow(QMainWindow):
         t.horizontalHeader().setStretchLastSection(True)
         theme.apply_soft_selection(t)
         return t
+
+    def _build_electrical_tab(self) -> QWidget:
+        split = QSplitter(Qt.Orientation.Vertical)
+        self.circuit_tree = QTreeWidget()
+        self.circuit_tree.setColumnCount(3)
+        self.circuit_tree.setHeaderLabels(["Circuit / link", "Status", "Detail"])
+        self.circuit_tree.setUniformRowHeights(True)
+        self.circuit_tree.setAlternatingRowColors(True)
+        h = self.circuit_tree.header()
+        h.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        h.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        h.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        theme.apply_soft_selection(self.circuit_tree)
+        self.circuit_tree.currentItemChanged.connect(lambda *_: self._show_link_detail())
+        self.link_detail = QTextBrowser()
+        split.addWidget(self.circuit_tree)
+        split.addWidget(self.link_detail)
+        split.setStretchFactor(0, 3)
+        split.setStretchFactor(1, 1)
+        return split
 
     def _build_parts_tab(self) -> QWidget:
         w = QWidget()
@@ -415,6 +438,7 @@ class ScannerWindow(QMainWindow):
                 theme.pill_css() + f"QPushButton {{ color: {theme.css(severity_color(sev))}; }}"
             )
         self._fill_codes()
+        self._fill_circuits()
         self._fill_parts()
         self._fill_live()
         self.actions.update()
@@ -431,6 +455,8 @@ class ScannerWindow(QMainWindow):
         self.detail.clear()
         self.parts.setRowCount(0)
         self.live.setRowCount(0)
+        self.circuit_tree.clear()
+        self.link_detail.clear()
 
     def visible_findings(self) -> list[Finding]:
         if self.result is None:
@@ -481,6 +507,59 @@ class ScannerWindow(QMainWindow):
             f"<b>{_esc(f.confidence)}</b>: {_esc(CONFIDENCE.get(f.confidence, ''))}</p>"
             + (f"<p><b>Evidence from the save</b></p><table>{rows}</table>" if rows else "")
         )
+
+    def _fill_circuits(self) -> None:
+        tree = self.circuit_tree
+        tree.clear()
+        if self.result is None or not self.result.circuits:
+            return
+        for c in self.result.circuits:
+            top = QTreeWidgetItem([c.name, c.status.value, c.verdict])
+            top.setData(0, Qt.ItemDataRole.UserRole, c)
+            font = top.font(0)
+            font.setBold(True)
+            top.setFont(0, font)
+            top.setForeground(1, status_color(c.status))
+            tree.addTopLevelItem(top)
+            for lk in c.links:
+                child = QTreeWidgetItem([lk.label, lk.status.value, lk.detail])
+                child.setData(0, Qt.ItemDataRole.UserRole, lk)
+                child.setForeground(1, status_color(lk.status))
+                if lk.status in (Status.OPTIONAL, Status.UNKNOWN):
+                    for col in (0, 2):
+                        child.setForeground(col, theme.muted())
+                top.addChild(child)
+            top.setExpanded(c.status not in (Status.OPTIONAL,) and c.key != "extras")
+        tree.setCurrentItem(tree.topLevelItem(0))
+
+    def _show_link_detail(self) -> None:
+        item = self.circuit_tree.currentItem()
+        obj = item.data(0, Qt.ItemDataRole.UserRole) if item else None
+        if isinstance(obj, Circuit):
+            color = theme.css(status_color(obj.status))
+            self.link_detail.setHtml(
+                f"<h3 style='margin:0'>{_esc(obj.name)} · "
+                f"<span style='color:{color}'>{_esc(obj.verdict)}</span></h3>"
+                f"<p>If this circuit is broken: {_esc(obj.purpose)}</p>"
+                "<p>The links run in order from the power source; the first broken link is "
+                "where to look.</p>"
+            )
+        elif isinstance(obj, Link):
+            color = theme.css(status_color(obj.status))
+            rows = "".join(
+                f"<tr><td><code>{_esc(k)}</code></td><td>&nbsp;=&nbsp;<b>{_esc(v)}</b></td></tr>"
+                for k, v in obj.evidence
+            )
+            self.link_detail.setHtml(
+                f"<h3 style='margin:0'>{_esc(obj.label)} · "
+                f"<span style='color:{color}'>{_esc(obj.status.value)}</span></h3>"
+                f"<p>{_esc(obj.detail)}</p>"
+                f"<p style='color:{theme.css(theme.muted())}'>confidence: "
+                f"<b>{_esc(obj.confidence)}</b>: {_esc(CONFIDENCE.get(obj.confidence, ''))}</p>"
+                + (f"<p><b>Evidence from the save</b></p><table>{rows}</table>" if rows else "")
+            )
+        else:
+            self.link_detail.clear()
 
     def _fill_parts(self) -> None:
         t = self.parts
@@ -537,6 +616,16 @@ class ScannerWindow(QMainWindow):
     def closeEvent(self, event: QCloseEvent) -> None:
         self._rescan_timer.stop()
         super().closeEvent(event)
+
+
+def status_color(st: Status) -> QColor:
+    return {
+        Status.OK: theme.SUCCESS,
+        Status.BROKEN: theme.DANGER,
+        Status.LOOSE: theme.WARN,
+        Status.WEAK: theme.WARN,
+        Status.CHECK: theme.accent(),
+    }.get(st, theme.muted())
 
 
 def _yn(v: bool | None) -> str:

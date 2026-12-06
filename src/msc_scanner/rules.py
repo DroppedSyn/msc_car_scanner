@@ -16,6 +16,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from enum import IntEnum
 
+from msc_scanner.electrical import Status, circuits
 from msc_scanner.save import MAIN, Part, SaveData, normalize
 
 FUEL = "Fuel"
@@ -88,9 +89,6 @@ REQUIRED: tuple[Req, ...] = (
     (FUEL, "F13", "fuel strainer", ("fuel strainer",)),
     (FUEL, "F14", "carburettor", ("carburator", "twin carburators", "racing carburators")),
     (FUEL, "F15", "air filter", ("airfilter",)),
-    (ELECTRICAL, "E10", "electrics (fuse box/relays)", ("electrics",)),
-    (ELECTRICAL, "E11", "alternator", ("alternator",)),
-    (ELECTRICAL, "E12", "starter", ("starter",)),
     (IGNITION, "I10", "distributor", ("distributor",)),
     (ENGINE, "N10", "engine block", ("block",)),
     (ENGINE, "N11", "crankshaft", ("crankshaft",)),
@@ -161,16 +159,7 @@ REQUIRED: tuple[Req, ...] = (
 )
 # Parts that report Bolted=False although they have no bolts (seen in a working car's save).
 NO_BOLTS = {"timing chain", "coil spring", "long coil spring", "coil spring rally"}
-# Wires the car needs to crank, fire and charge. Others (lights, radio, gauges) are optional.
-ESSENTIAL_WIRING = {
-    "wiring_battery_harness": "battery harness",
-    "wiring_starter": "starter",
-    "wiring_ignition": "ignition",
-    "wiring_coil": "ignition coil",
-    "wiring_ground": "ground (earth)",
-    "wiring_alternator": "alternator (charging)",
-    "wiring_regulator": "voltage regulator (charging)",
-}
+IGNORED_BOLT_LISTS = {"MotorHoist"}  # garage tools, not car parts
 BOLT = 8.0  # one fully tightened bolt adds 8 to a part's <Name>Tightness value
 
 
@@ -290,11 +279,19 @@ def bolts(s: SaveData) -> Iterator[Finding]:
             return p, system_of[normalize(p.base or p.name)]
         return p, system_by_keyword(name)
 
-    for name, value in sorted(tight.items()):
+    names = sorted((set(tight) | set(s.bolts)) - IGNORED_BOLT_LISTS)
+    for name in names:
+        if name.startswith("wheel_"):
+            continue  # the wheels rule handles wheel nuts
         part, system = owner(name)
         label = part.name if part else pretty(name)
-        ev = [(f"{name}Tightness", fmt(value))]
-        if part is not None and part.installed and value == 0:
+        per_bolt = s.bolts.get(name)
+        value = tight.get(name, float(sum(per_bolt)) if per_bolt else 0.0)
+        ev = [(f"{name}Tightness", fmt(value))] if name in tight else []
+        if per_bolt is not None:
+            ev.append((f"{name}Bolts", " ".join(str(b) for b in per_bolt)))
+        nothing_tight = value == 0 and (per_bolt is None or not any(per_bolt))
+        if part is not None and part.installed and nothing_tight:
             yield Finding(
                 "T01",
                 system,
@@ -305,7 +302,21 @@ def bolts(s: SaveData) -> Iterator[Finding]:
                 "save",
                 ev,
             )
-        elif value > 0 and value % BOLT:
+            continue
+        if per_bolt and any(per_bolt) and not all(b >= BOLT for b in per_bolt):
+            loose = [i + 1 for i, b in enumerate(per_bolt) if b < BOLT]
+            which = ", ".join(str(i) for i in loose)
+            yield Finding(
+                "T02",
+                system,
+                Severity.WARNING,
+                f"{label}: {len(loose)} of {len(per_bolt)} bolts not tight (bolt {which})",
+                "Some fasteners on this part are tightened and some are not. Go over every one "
+                "until it stops turning (bolt numbers are the order the game stores them in).",
+                "save",
+                ev,
+            )
+        elif per_bolt is None and value > 0 and value % BOLT:
             yield Finding(
                 "T02",
                 system,
@@ -514,43 +525,6 @@ def electrical(s: SaveData) -> Iterator[Finding]:
                 "community",
                 ev,
             )
-    for term in ("battery_terminal_plus", "battery_terminal_minus"):
-        p = s.part(term)
-        if p is None:
-            continue
-        label = term.replace("_", " ")
-        if p.installed is False:
-            yield Finding(
-                "E03",
-                ELECTRICAL,
-                Severity.FAULT,
-                f"{label}: not connected",
-                "Connect the battery terminal and tighten it.",
-                "save",
-                _ev(p),
-            )
-        elif p.bolted is False:
-            yield Finding(
-                "E03",
-                ELECTRICAL,
-                Severity.WARNING,
-                f"{label}: not tightened",
-                "A loose terminal gives no or intermittent power. Tighten it.",
-                "save",
-                _ev(p),
-            )
-    for name, what in ESSENTIAL_WIRING.items():
-        p = next((q for q in s.parts.values() if q.key.startswith(f"{name}(")), None)
-        if p is not None and p.installed is False:
-            yield Finding(
-                "E04",
-                ELECTRICAL,
-                Severity.FAULT,
-                f"Wiring missing: {what}",
-                f"The {what} wire is not connected. Connect it to the main harness.",
-                "save",
-                [(f"{p.key}Installed", "False")],
-            )
 
 
 # ---- ignition ----------------------------------------------------------------------------------
@@ -714,9 +688,9 @@ def engine(s: SaveData) -> Iterator[Finding]:
             ENGINE,
             Severity.INFO,
             f"Wear readings (lowest: {lowest})",
-            "Raw wear values from the save. Spark plugs out of a new box read about 100, so 100 "
-            "probably means 'like new' and low numbers 'worn out', but that is not verified. "
-            "Very worn parts (head gasket, pistons, starter) can fail or stop the car starting.",
+            "Raw wear values from the save. What the numbers mean isn't known: spark plugs read "
+            "about 96-100 while a newly bought alternator belt reads 0, so a low value is not "
+            "necessarily bad. Compare a part's value over time instead.",
             "guess",
             [(k, fmt(w)) for w, k, _l in worn],
         )
@@ -756,17 +730,6 @@ def cooling(s: SaveData) -> Iterator[Finding]:
             yield Finding(
                 "C20", COOLING, Severity.INFO, f"Coolant level: {water:.1f}", "", "save", ev
             )
-    fan = next((p for p in s.parts.values() if p.key.startswith("wiring_radiatorfan(")), None)
-    if fan is not None and fan.installed is False:
-        yield Finding(
-            "C21",
-            COOLING,
-            Severity.WARNING,
-            "Radiator fan not wired",
-            "Without the fan the engine overheats when standing or driving slowly.",
-            "save",
-            _ev(fan),
-        )
 
 
 def brakes(s: SaveData) -> Iterator[Finding]:
@@ -927,6 +890,50 @@ def body(s: SaveData) -> Iterator[Finding]:
             )
 
 
+CIRCUIT_CODES = {
+    "power": "E10",
+    "starting": "E11",
+    "ignition": "E12",
+    "fuses": "E13",
+    "charging": "E14",
+    "lights": "E15",
+    "dash": "E16",
+    "fan": "C21",
+}
+_FIX = {
+    Status.BROKEN: "Fit or connect it.",
+    Status.LOOSE: "Tighten it.",
+    Status.CHECK: "Have a look at it in the game.",
+    Status.WEAK: "Charge it.",
+}
+
+
+def electrical_circuits(s: SaveData) -> Iterator[Finding]:
+    """One finding per problem link in each circuit (skips links other rules already report)."""
+    for c in circuits(s):
+        code = CIRCUIT_CODES.get(c.key)
+        if code is None or c.severity == Severity.INFO:
+            continue
+        for link in c.links:
+            if not link.status.is_problem or link.reported_elsewhere:
+                continue
+            if link.status == Status.BROKEN:
+                sev = Severity(c.severity)
+            elif link.status == Status.CHECK:
+                sev = Severity.CHECK
+            else:
+                sev = Severity(max(Severity.CHECK, min(Severity.WARNING, c.severity)))
+            yield Finding(
+                code,
+                c.system,
+                sev,
+                f"{c.name}: {link.label} {link.detail}",
+                f"{c.purpose} {_FIX[link.status]}",
+                link.confidence,
+                link.evidence,
+            )
+
+
 RULES: tuple[Callable[[SaveData], Iterator[Finding]], ...] = (
     fuel,
     electrical,
@@ -939,6 +946,7 @@ RULES: tuple[Callable[[SaveData], Iterator[Finding]], ...] = (
     body,
     required_parts,
     bolts,
+    electrical_circuits,
 )
 
 

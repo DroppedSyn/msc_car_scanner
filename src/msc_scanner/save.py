@@ -73,6 +73,7 @@ class SaveData:
     modified: dict[str, datetime]  # file name -> last write time (local)
     missing: list[str]  # expected files that aren't there
     partial: list[str]  # files that don't parse to the end (truncated/garbled: game mid-save?)
+    bolts: dict[str, list[int]]  # "<Name>Bolts" lists: name -> tightness of each bolt (8 = tight)
     parts: dict[str, Part]  # part key -> Part
     items: dict[str, list[Item]]  # item kind -> items, by number
 
@@ -156,6 +157,24 @@ def build_items(values: dict[str, es2.Scalar]) -> dict[str, list[Item]]:
     return out
 
 
+_BOLT = re.compile(r"^int\((-?\d+)\)$")
+
+
+def read_bolts(data: bytes) -> dict[str, list[int]]:
+    """Per-bolt tightness from '<Name>Bolts' entries (lists of 'int(8)' strings)."""
+    out: dict[str, list[int]] = {}
+    for e in es2.iter_entries(data):
+        if not e.key.endswith("Bolts") or e.key in ("Bolts",):
+            continue
+        items = es2.read_string_list(e.payload)
+        if items is None:
+            continue
+        vals = [int(m[1]) for it in items if (m := _BOLT.match(it))]
+        if len(vals) == len(items):
+            out[e.key[: -len("Bolts")]] = vals
+    return out
+
+
 def load_save(folder: Path) -> SaveData:
     """Read the save files in folder. Never writes; missing or garbled files yield less data."""
     folder = Path(folder)
@@ -163,6 +182,7 @@ def load_save(folder: Path) -> SaveData:
     modified: dict[str, datetime] = {}
     missing: list[str] = []
     partial: list[str] = []
+    bolts: dict[str, list[int]] = {}
     for name in FILES:
         path = folder / name
         try:
@@ -174,6 +194,8 @@ def load_save(folder: Path) -> SaveData:
         values[name] = es2.read_scalars(data)
         if not es2.parses_completely(data):
             partial.append(name)
+        if name == MAIN:
+            bolts = read_bolts(data)
         modified[name] = datetime.fromtimestamp(mtime, UTC).astimezone()
     return SaveData(
         folder=folder,
@@ -181,6 +203,7 @@ def load_save(folder: Path) -> SaveData:
         modified=modified,
         missing=missing,
         partial=partial,
+        bolts=bolts,
         parts=build_parts(values.get(MAIN, {})),
         items=build_items(values.get(ITEMS, {})),
     )

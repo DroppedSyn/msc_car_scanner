@@ -4,6 +4,7 @@ import json
 from dataclasses import asdict
 
 from msc_scanner import __version__
+from msc_scanner.electrical import circuits
 from msc_scanner.rules import SYSTEMS, Finding, Severity, scan, system_status
 from msc_scanner.save import SaveData
 
@@ -37,6 +38,17 @@ def text_report(s: SaveData, findings: list[Finding] | None = None, verbose: boo
     lines.append(
         "  ".join(f"{name}: {status[name].label if status[name] else 'OK'}" for name in SYSTEMS)
     )
+    if not s.partial:
+        lines.append("")
+        lines.append("Electrical circuits:")
+        for c in circuits(s):
+            lines.append(f"  {c.name}: {c.verdict}")
+            if verbose:
+                lines.extend(
+                    f"      {lk.label}: {lk.status.value} ({lk.detail})"
+                    for lk in c.links
+                    if lk.status.is_problem
+                )
     for f in findings:
         lines.append("")
         lines.append(f"{MARK[f.severity]} {f.code} [{f.system}] {f.title}  ({f.confidence})")

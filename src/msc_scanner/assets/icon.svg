@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2b4058"/>
+      <stop offset="1" stop-color="#16222f"/>
+    </linearGradient>
+    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#eef2f6"/>
+      <stop offset="1" stop-color="#c7d1db"/>
+    </linearGradient>
+  </defs>
+  <!-- tile -->
+  <rect x="8" y="8" width="240" height="240" rx="52" fill="url(#bg)"/>
+  <!-- cable + OBD plug -->
+  <path d="M120 72 C118 40 150 26 178 36" fill="none" stroke="#8b98a6" stroke-width="7"
+        stroke-linecap="round"/>
+  <path d="M172 22 h52 l-7 30 h-38 z" fill="#3daee9"/>
+  <rect x="184" y="31" width="5" height="9" rx="1.5" fill="#16222f"/>
+  <rect x="196" y="31" width="5" height="9" rx="1.5" fill="#16222f"/>
+  <rect x="208" y="31" width="5" height="9" rx="1.5" fill="#16222f"/>
+  <!-- scanner -->
+  <rect x="62" y="80" width="124" height="156" rx="22" fill="#0a1118" opacity="0.35"/>
+  <rect x="56" y="72" width="124" height="156" rx="22" fill="url(#body)"/>
+  <rect x="70" y="86" width="96" height="76" rx="10" fill="#0f1c27"/>
+  <!-- car on the screen -->
+  <path d="M80 136 v-10 q0-5 5-6 l14-2 l10-12 q2-2 5-2 h22 q3 0 5 2 l10 12 l9 2 q5 1 5 6 v10 z"
+        fill="none" stroke="#4fd1c5" stroke-width="4" stroke-linejoin="round"/>
+  <circle cx="98" cy="137" r="7" fill="#0f1c27" stroke="#4fd1c5" stroke-width="4"/>
+  <circle cx="141" cy="137" r="7" fill="#0f1c27" stroke="#4fd1c5" stroke-width="4"/>
+  <!-- pulse line -->
+  <polyline points="76,153 100,153 106,146 112,158 118,150 124,153 160,153" fill="none"
+            stroke="#3daee9" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+  <!-- buttons -->
+  <circle cx="88" cy="194" r="12" fill="#3daee9"/>
+  <rect x="108" y="187" width="20" height="14" rx="5" fill="#8b98a6"/>
+  <circle cx="148" cy="194" r="12" fill="#8b98a6"/>
+</svg>
