@@ -1,0 +1,257 @@
+import pytest
+
+from msc_scanner.rules import SYSTEMS, Severity, pretty, scan, system_status
+from msc_scanner.save import load_save
+from tests.builders.car import make_car_save
+
+
+def run(tmp_path, **kw):
+    return scan(load_save(make_car_save(tmp_path / "save", **kw)))
+
+
+def problems(findings):
+    return {(f.code, f.title) for f in findings if f.severity > Severity.INFO}
+
+
+def codes(findings, minimum=Severity.CHECK):
+    return {f.code for f in findings if f.severity >= minimum}
+
+
+def test_healthy_car_has_no_problems(tmp_path) -> None:
+    findings = run(tmp_path)
+    assert problems(findings) == set()
+    assert all(v is None for v in system_status(findings).values())
+    assert {"F00", "E02", "I03", "N30", "C20", "W03", "N40"} <= {f.code for f in findings}
+
+
+def test_every_finding_has_evidence_or_reason(tmp_path) -> None:
+    findings = run(
+        tmp_path,
+        main={
+            "CarbChamberLevel": 0.0,
+            "fuel tank(Clone)FuelLevel": 0.5,
+            "gearbox(Clone)Damaged": True,
+        },
+    )
+    for f in findings:
+        assert f.system in SYSTEMS and f.confidence in {"save", "community", "guess"}
+        assert f.evidence or f.code in {"F03", "N31"}, f
+
+
+def test_no_fuel(tmp_path) -> None:
+    findings = run(tmp_path, main={"CarbChamberLevel": -0.03, "fuel tank(Clone)FuelLevel": 2.15})
+    f02 = next(f for f in findings if f.code == "F02")
+    assert f02.severity == Severity.FAULT and "fill it" in f02.detail
+    assert ("CarbChamberLevel", "-0.03") in f02.evidence
+    f01 = next(f for f in findings if f.code == "F01")
+    assert f01.severity == Severity.WARNING
+    empty = run(tmp_path, main={"fuel tank(Clone)FuelLevel": 0.2})
+    assert next(f for f in empty if f.code == "F01").severity == Severity.FAULT
+    # fuel in the tank but none in the carb points at the pump/line instead
+    pump = next(f for f in run(tmp_path, main={"CarbChamberLevel": 0.0}) if f.code == "F02")
+    assert "fuel pump" in pump.detail
+
+
+def test_required_part_missing_damaged_loose(tmp_path) -> None:
+    findings = run(
+        tmp_path,
+        main={
+            "fuel pump(Clone)Installed": False,
+            "gearbox(Clone)Damaged": True,
+            "starter(Clone)Bolted": False,
+            "discbrake(frxxx)Installed": False,
+        },
+    )
+    got = problems(findings)
+    assert ("F11", "fuel pump: not installed") in got
+    assert ("D12", "gearbox: damaged") in got
+    assert ("E12", "starter: not fully bolted") in got
+    assert ("B11", "front disc brakes (front right): not installed") in got
+    assert not any("discbrake" in t and "front left" in t for _c, t in got)
+
+
+def test_alternatives_and_known_noise(tmp_path) -> None:
+    # twin carbs instead of the stock one is fine; wires and the timing chain report Bolted=False
+    findings = run(
+        tmp_path,
+        main={
+            "carburator(Clone)Installed": False,
+            "twin carburators(Clone)Installed": True,
+            "twin carburators(Clone)Bolted": True,
+        },
+    )
+    assert problems(findings) == set()
+    assert not any("wiring" in f.title or "timing chain" in f.title for f in findings)
+
+
+def test_missing_keys_are_skipped_not_faulted(tmp_path) -> None:
+    findings = run(
+        tmp_path,
+        drop=(
+            "CarbChamberLevel",
+            "fuel tank(Clone)FuelLevel",
+            "gearbox(Clone)Installed",
+            "gearbox(Clone)Bolted",
+            "gearbox(Clone)Damaged",
+        ),
+    )
+    assert problems(findings) == set()
+    assert "F02" not in codes(findings) and "F00" not in {f.code for f in findings}
+
+
+@pytest.mark.parametrize(
+    ("items", "code", "severity"),
+    [
+        ({"battery1Charge": 10.0}, "E02", Severity.FAULT),
+        ({"battery1Charge": 80.0}, "E02", Severity.WARNING),
+        ({"battery1Installed": False}, "E01", Severity.FAULT),
+        ({"battery1ChargeMax": 90.0, "battery1Charge": 85.0}, "E05", Severity.CHECK),
+    ],
+)
+def test_battery(tmp_path, items, code, severity) -> None:
+    f = next(f for f in run(tmp_path, items=items) if f.code == code and f.severity > Severity.INFO)
+    assert f.severity == severity
+
+
+def test_spare_battery_flat_is_only_a_warning(tmp_path) -> None:
+    findings = run(
+        tmp_path,
+        items={"battery2Installed": False, "battery2Charge": 5.0, "battery2ChargeMax": 127.0},
+    )
+    f = next(f for f in findings if f.code == "E02" and "Battery 2" in f.title)
+    assert f.severity == Severity.WARNING and "not in the car" in f.title
+
+
+def test_terminals_and_wiring(tmp_path) -> None:
+    findings = run(
+        tmp_path,
+        main={
+            "battery_terminal_minus(xxxxx)Bolted": False,
+            "battery_terminal_plus(xxxxx)Installed": False,
+            "wiring_coil(xxxxx)Installed": False,
+            "wiring_radio(xxxxx)Installed": False,  # optional
+        },
+    )
+    got = problems(findings)
+    assert ("E03", "battery terminal minus: not tightened") in got
+    assert ("E03", "battery terminal plus: not connected") in got
+    assert ("E04", "Wiring missing: ignition coil") in got
+    assert not any("radio" in t for _c, t in got)
+
+
+def test_spark_plugs(tmp_path) -> None:
+    got = problems(
+        run(
+            tmp_path,
+            items={
+                "spark plug2Installed": False,
+                "spark plug3Tightness": 4.0,
+                "spark plug4TriggerID": 1,
+            },
+        )
+    )
+    assert ("I01", "Only 3 of 4 spark plugs installed") in got
+    assert ("I02", "Spark plug 3 not fully tightened") in got
+    assert any(c == "I04" for c, _t in got)
+
+
+def test_engine_oil_filter_valves(tmp_path) -> None:
+    findings = run(
+        tmp_path,
+        main={"oilpan(Clone)OilLevel": 0.2, "rocker shaft(Clone)Cyl3Intake": 9.0},
+        items={"oil filter1Installed": False},
+    )
+    got = problems(findings)
+    assert ("N30", "Almost no engine oil") in got
+    assert ("N31", "No oil filter installed") in got
+    assert ("N33", "Uneven intake valve clearances") in got
+
+
+def test_cooling_and_brakes(tmp_path) -> None:
+    got = problems(
+        run(
+            tmp_path,
+            main={
+                "radiator(Clone)Water": 0.5,
+                "wiring_radiatorfan(xxxxx)Installed": False,
+                "brake master cylinder(Clone)FluidLevelR": 0.1,
+            },
+        )
+    )
+    assert ("C20", "Radiator is (nearly) empty") in got
+    assert ("C21", "Radiator fan not wired") in got
+    assert ("B20", "brake master cylinder: fluid low (FluidLevelR)") in got
+
+
+def test_bolt_tightness(tmp_path) -> None:
+    findings = run(
+        tmp_path,
+        main={
+            "GrilleTightness": 0.0,  # installed, nothing tightened
+            "FuelpumpTightness": 12.0,  # a bolt half-way
+            "HeadlightLeft1Tightness": 8.0,  # right side is 16
+        },
+    )
+    got = problems(findings)
+    assert ("T01", "grille: installed but no bolt tightened") in got
+    assert ("T02", "fuel pump: a bolt is only partly tightened") in got
+    assert ("T03", "headlight left 1: fewer bolts tightened than the other side") in got
+    t02 = next(f for f in findings if f.code == "T02")
+    assert t02.system == "Fuel"  # mapped to the part's system
+
+
+def test_wheels(tmp_path) -> None:
+    findings = run(
+        tmp_path,
+        main={
+            "wheel_steel4Tightness": 0.0,
+            "wheel_steel2Tightness": 16.0,
+            "wheel_steel1TireWear": 1.0,
+            "wheel_steel3TireWear": 67.0,
+        },
+    )
+    got = problems(findings)
+    assert ("W01", "Only 3 wheels have tightened nuts") in got
+    assert ("W02", "Wheel steel 2: loose wheel nuts") in got
+    assert ("W03", "Tyre wear differs a lot between wheels") in got
+
+
+def test_chassis_and_body(tmp_path) -> None:
+    got = problems(
+        run(
+            tmp_path,
+            main={
+                "steering rod fl(xxxxx)Alignment": 1.2,
+                "WindshieldBroken": True,
+                "headlight left(Clone)Installed": False,
+            },
+        )
+    )
+    assert any(c == "S20" for c, _t in got)
+    assert ("X01", "Windshield is broken") in got
+    assert ("X03", "Headlight left missing") in got
+
+
+def test_empty_save_does_not_crash(tmp_path) -> None:
+    d = tmp_path / "empty"
+    d.mkdir()
+    assert scan(load_save(d)) == []
+
+
+def test_sorted_most_severe_first(tmp_path) -> None:
+    findings = run(tmp_path, main={"CarbChamberLevel": 0.0, "GrilleTightness": 4.0})
+    sev = [f.severity for f in findings]
+    assert sev == sorted(sev, reverse=True)
+
+
+@pytest.mark.parametrize(
+    ("key", "text"),
+    [
+        ("HeadlightLeft1", "headlight left 1"),
+        ("Discbrake_FL", "discbrake FL"),
+        ("Bumper_Front", "bumper front"),
+        ("Shock Rally RR", "shock rally RR"),
+    ],
+)
+def test_pretty(key, text) -> None:
+    assert pretty(key) == text

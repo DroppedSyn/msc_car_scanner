@@ -1,0 +1,38 @@
+"""Entry point: no args → GUI; --report / --json → text output (exit 0, or 1 if no save found)."""
+
+import argparse
+import sys
+from pathlib import Path
+
+from msc_scanner import __version__
+from msc_scanner.report import json_report, text_report
+from msc_scanner.save import load_save
+from msc_scanner.steam import find_save_dir
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(
+        prog="mysummercar_scanner",
+        description="Read-only 'OBD2 scanner' for My Summer Car saves. Never changes the save.",
+    )
+    p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    p.add_argument("--save-dir", type=Path, help="scan this folder instead of finding it via Steam")
+    p.add_argument("--report", action="store_true", help="print a text report instead of the GUI")
+    p.add_argument("-v", "--verbose", action="store_true", help="with --report: show evidence")
+    p.add_argument("--json", action="store_true", help="print the findings as JSON")
+    a = p.parse_args(argv)
+    if not (a.report or a.json):
+        from msc_scanner.ui.app import run_gui  # Qt only when needed
+
+        return run_gui(a.save_dir)
+    folder = a.save_dir or find_save_dir()
+    if folder is None or not folder.is_dir():
+        print("My Summer Car save folder not found. Use --save-dir.", file=sys.stderr)
+        return 1
+    s = load_save(folder)
+    print(json_report(s) if a.json else text_report(s, verbose=a.verbose), end="")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

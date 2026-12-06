@@ -1,0 +1,889 @@
+"""Diagnostic rules: turn a SaveData into trouble codes, like an OBD2 scanner.
+
+Ground rules (learned the hard way, see README "How sure are the codes?"):
+- Only report what the save actually says. Each finding carries its evidence (key = value).
+- Each finding states its confidence:
+    "save"       the save says exactly this (e.g. a part is not installed)
+    "community"  meaning or threshold from player reports / wikis, not verified by us
+    "guess"      a heuristic we picked; treat it as a hint
+- Don't flag known noise: every `wiring_*` part reports Bolted=False even when it works (wires clip
+  on), and parts without bolts (timing chain, coil springs) report it too.
+- Missing keys mean "this save/game version doesn't have it": skip, never invent a fault.
+"""
+
+import re
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+from enum import IntEnum
+
+from msc_scanner.save import MAIN, Part, SaveData, normalize
+
+FUEL = "Fuel"
+ELECTRICAL = "Electrical"
+IGNITION = "Ignition"
+ENGINE = "Engine"
+COOLING = "Cooling"
+DRIVETRAIN = "Drivetrain"
+CHASSIS = "Steering & suspension"
+BRAKES = "Brakes & clutch"
+WHEELS = "Wheels & tyres"
+BODY = "Body & inspection"
+SYSTEMS = (FUEL, ELECTRICAL, IGNITION, ENGINE, COOLING, DRIVETRAIN, CHASSIS, BRAKES, WHEELS, BODY)
+
+
+class Severity(IntEnum):
+    INFO = 0  # a reading worth knowing
+    CHECK = 1  # maybe nothing; have a look
+    WARNING = 2  # likely a problem
+    FAULT = 3  # this stops the car or breaks something
+
+    @property
+    def label(self) -> str:
+        return self.name.capitalize()
+
+
+@dataclass(slots=True)
+class Finding:
+    code: str  # e.g. "F02"
+    system: str
+    severity: Severity
+    title: str
+    detail: str  # what it means and what to do
+    confidence: str  # "save" | "community" | "guess"
+    evidence: list[tuple[str, str]] = field(default_factory=list)  # (key, value)
+
+
+def fmt(v: object) -> str:
+    """Short, stable text for a save value."""
+    if isinstance(v, float):
+        return f"{v:.3f}".rstrip("0").rstrip(".") if abs(v) < 1e6 else f"{v:.3g}"
+    return str(v)
+
+
+def pretty(key: str) -> str:
+    """'HeadlightLeft1' -> 'headlight left 1', 'Discbrake_FL' -> 'discbrake FL'."""
+    text = re.sub(r"(?<=[a-z])(?=[A-Z0-9])", " ", key.replace("_", " "))
+    text = re.sub(r"\s+", " ", text).strip().lower()
+    return re.sub(r"\b(fl|fr|rl|rr)\b", lambda m: m[1].upper(), text)
+
+
+def _num(v: object) -> float | None:
+    return float(v) if isinstance(v, int | float) and not isinstance(v, bool) else None
+
+
+def _ev(p: Part) -> list[tuple[str, str]]:
+    return [(f"{p.key}{k}", fmt(v)) for k, v in sorted(p.fields.items())]
+
+
+# ---- what the car needs ----------------------------------------------------------------------
+# Each entry: (system, code, label, alternatives). A requirement is met when any alternative is
+# installed. Names are part base names as in the save (without (Clone)/(xxxxx) and side).
+# Sided parts (discbrake fl/fr, …) are checked per side.
+
+Req = tuple[str, str, str, tuple[str, ...]]
+REQUIRED: tuple[Req, ...] = (
+    (FUEL, "F10", "fuel tank", ("fuel tank",)),
+    (FUEL, "F11", "fuel pump", ("fuel pump",)),
+    (FUEL, "F12", "fuel line", ("fuel line",)),
+    (FUEL, "F13", "fuel strainer", ("fuel strainer",)),
+    (FUEL, "F14", "carburettor", ("carburator", "twin carburators", "racing carburators")),
+    (FUEL, "F15", "air filter", ("airfilter",)),
+    (ELECTRICAL, "E10", "electrics (fuse box/relays)", ("electrics",)),
+    (ELECTRICAL, "E11", "alternator", ("alternator",)),
+    (ELECTRICAL, "E12", "starter", ("starter",)),
+    (IGNITION, "I10", "distributor", ("distributor",)),
+    (ENGINE, "N10", "engine block", ("block",)),
+    (ENGINE, "N11", "crankshaft", ("crankshaft",)),
+    (ENGINE, "N12", "main bearing 1", ("main bearing1",)),
+    (ENGINE, "N12", "main bearing 2", ("main bearing2",)),
+    (ENGINE, "N12", "main bearing 3", ("main bearing3",)),
+    (ENGINE, "N13", "piston 1", ("piston1",)),
+    (ENGINE, "N13", "piston 2", ("piston2",)),
+    (ENGINE, "N13", "piston 3", ("piston3",)),
+    (ENGINE, "N13", "piston 4", ("piston4",)),
+    (ENGINE, "N14", "head gasket", ("head gasket",)),
+    (ENGINE, "N15", "cylinder head", ("cylinder head",)),
+    (ENGINE, "N16", "camshaft", ("camshaft",)),
+    (ENGINE, "N16", "camshaft gear", ("camshaft gear",)),
+    (ENGINE, "N16", "timing chain", ("timing chain",)),
+    (ENGINE, "N16", "timing cover", ("timing cover",)),
+    (ENGINE, "N17", "rocker shaft", ("rocker shaft",)),
+    (ENGINE, "N17", "rocker cover", ("rocker cover", "rocker cover gt")),
+    (ENGINE, "N18", "oil pan", ("oilpan",)),
+    (ENGINE, "N18", "crankshaft pulley", ("crankshaft pulley",)),
+    (ENGINE, "N19", "exhaust headers", ("headers", "steel headers")),
+    (ENGINE, "N19", "exhaust pipe", ("exhaust pipe", "racing exhaust")),
+    (ENGINE, "N19", "exhaust muffler", ("exhaust muffler", "racing muffler")),
+    (COOLING, "C10", "radiator", ("radiator", "racing radiator")),
+    (COOLING, "C11", "radiator hose 1", ("radiator hose1",)),
+    (COOLING, "C11", "radiator hose 2", ("radiator hose2",)),
+    (COOLING, "C11", "radiator hose 3", ("radiator hose3",)),
+    (COOLING, "C12", "water pump", ("water pump",)),
+    (COOLING, "C12", "water pump pulley", ("water pump pulley",)),
+    (DRIVETRAIN, "D10", "flywheel", ("flywheel", "racing flywheel")),
+    (DRIVETRAIN, "D11", "clutch disc", ("clutch disc",)),
+    (DRIVETRAIN, "D11", "clutch pressure plate", ("clutch pressure plate",)),
+    (DRIVETRAIN, "D11", "clutch cover plate", ("clutch cover plate",)),
+    (DRIVETRAIN, "D12", "gearbox", ("gearbox",)),
+    (DRIVETRAIN, "D12", "drive gear", ("drive gear",)),
+    (DRIVETRAIN, "D13", "gear linkage", ("gear linkage",)),
+    (DRIVETRAIN, "D13", "gear stick", ("gear stick",)),
+    (DRIVETRAIN, "D14", "half shafts", ("halfshaft",)),
+    (DRIVETRAIN, "D15", "engine plate", ("engine plate",)),
+    (CHASSIS, "S10", "sub frame", ("sub frame",)),
+    (CHASSIS, "S11", "steering rack", ("steering rack",)),
+    (CHASSIS, "S11", "steering column", ("steering column",)),
+    (CHASSIS, "S11", "steering rods", ("steering rod",)),
+    (
+        CHASSIS,
+        "S11",
+        "steering wheel",
+        (
+            "stock steering wheel",
+            "sport steering wheel",
+            "rally steering wheel",
+            "gt steering wheel",
+        ),
+    ),
+    (CHASSIS, "S12", "front struts", ("strut", "strut rally")),
+    (CHASSIS, "S12", "spindles", ("spindle",)),
+    (CHASSIS, "S12", "wishbones", ("wishbone",)),
+    (CHASSIS, "S13", "rear shock absorbers", ("shock absorber", "shock absorber rally")),
+    (CHASSIS, "S13", "rear coil springs", ("coil spring", "long coil spring", "coil spring rally")),
+    (CHASSIS, "S13", "trail arms", ("trail arm",)),
+    (BRAKES, "B10", "brake master cylinder", ("brake master cylinder",)),
+    (BRAKES, "B10", "brake lining", ("brake lining",)),
+    (BRAKES, "B11", "front disc brakes", ("discbrake",)),
+    (BRAKES, "B11", "rear drum brakes", ("drumbrake",)),
+    (BRAKES, "B12", "handbrake", ("handbrake",)),
+    (BRAKES, "B13", "clutch master cylinder", ("clutch master cylinder",)),
+    (BRAKES, "B13", "clutch lining", ("clutch lining",)),
+)
+# Parts that report Bolted=False although they have no bolts (seen in a working car's save).
+NO_BOLTS = {"timing chain", "coil spring", "long coil spring", "coil spring rally"}
+# Wires the car needs to crank, fire and charge. Others (lights, radio, gauges) are optional.
+ESSENTIAL_WIRING = {
+    "wiring_battery_harness": "battery harness",
+    "wiring_starter": "starter",
+    "wiring_ignition": "ignition",
+    "wiring_coil": "ignition coil",
+    "wiring_ground": "ground (earth)",
+    "wiring_alternator": "alternator (charging)",
+    "wiring_regulator": "voltage regulator (charging)",
+}
+BOLT = 8.0  # one fully tightened bolt adds 8 to a part's <Name>Tightness value
+
+
+def _groups(s: SaveData, alternatives: tuple[str, ...]) -> dict[str, list[Part]]:
+    """Parts of these alternatives, grouped by side ('' for unsided parts)."""
+    out: dict[str, list[Part]] = {}
+    for base in alternatives:
+        for p in s.parts_named(base):
+            out.setdefault(p.side, []).append(p)
+    return out
+
+
+def required_parts(s: SaveData) -> Iterator[Finding]:
+    for system, code, label, alternatives in REQUIRED:
+        for side, parts in sorted(_groups(s, alternatives).items()):
+            where = f" ({parts[0].name.split('(')[-1]}" if side else ""
+            what = f"{label}{where}"
+            fitted = [p for p in parts if p.installed]
+            if not fitted:
+                if all(p.installed is None for p in parts):
+                    continue  # save doesn't say
+                yield Finding(
+                    f"{code}",
+                    system,
+                    Severity.FAULT,
+                    f"{what}: not installed",
+                    f"The car needs the {label}. Fit it and tighten all its bolts.",
+                    "save",
+                    [ev for p in parts for ev in _ev(p)],
+                )
+                continue
+            for p in fitted:
+                if p.damaged:
+                    yield Finding(
+                        f"{code}",
+                        system,
+                        Severity.FAULT,
+                        f"{p.name}: damaged",
+                        f"Replace or repair the {p.name}.",
+                        "save",
+                        _ev(p),
+                    )
+                if p.bolted is False and (p.base or p.name) not in NO_BOLTS:
+                    yield Finding(
+                        f"{code}",
+                        system,
+                        Severity.WARNING,
+                        f"{p.name}: not fully bolted",
+                        f"The save marks the {p.name} as not bolted down. Go over every bolt "
+                        "with the ratchet until it stops turning.",
+                        "save",
+                        _ev(p),
+                    )
+
+
+# ---- bolt tightness --------------------------------------------------------------------------
+
+_TIGHT = re.compile(r"^(?P<name>.+)Tightness$")
+_SIDE_SWAP = (("Left", "Right"), ("_FL", "_FR"), ("_RL", "_RR"), (" FL", " FR"), (" RL", " RR"))
+
+
+def _tightness(s: SaveData) -> dict[str, float]:
+    """'<Name>Tightness' values from the main file (not wheels/items), by key name."""
+    out: dict[str, float] = {}
+    for k, v in s.values.get(MAIN, {}).items():
+        m = _TIGHT.match(k)
+        n = _num(v)
+        if m and n is not None and not k.startswith("wheel_"):
+            out[m["name"]] = n
+    return out
+
+
+def bolts(s: SaveData) -> Iterator[Finding]:
+    tight = _tightness(s)
+    by_norm = {p.norm: p for p in s.parts.values() if p.norm}
+    system_of = {
+        normalize(alt): system for system, _c, _l, alts in REQUIRED for alt in alts
+    }  # base name -> system (for nicer grouping)
+
+    def owner(name: str) -> tuple[Part | None, str]:
+        p = by_norm.get(normalize(name))
+        if p is None:
+            return None, BODY
+        return p, system_of.get(normalize(p.base or p.name), BODY)
+
+    for name, value in sorted(tight.items()):
+        part, system = owner(name)
+        label = part.name if part else pretty(name)
+        ev = [(f"{name}Tightness", fmt(value))]
+        if part is not None and part.installed and value == 0:
+            yield Finding(
+                "T01",
+                system,
+                Severity.WARNING,
+                f"{label}: installed but no bolt tightened",
+                "The part sits in place but none of its bolts are tightened. Tighten them.",
+                "save",
+                ev,
+            )
+        elif value > 0 and value % BOLT:
+            yield Finding(
+                "T02",
+                system,
+                Severity.CHECK,
+                f"{label}: a bolt is only partly tightened",
+                f"Bolt tightness adds up in steps of {BOLT:g} per bolt; {fmt(value)} means one "
+                "bolt is not fully tight. Go over the bolts again.",
+                "guess",
+                ev,
+            )
+    seen: set[str] = set()
+    for name, value in sorted(tight.items()):
+        for left, right in _SIDE_SWAP:
+            if left not in name:
+                continue
+            other = name.replace(left, right)
+            if other not in tight or other in seen:
+                continue
+            seen.add(name)
+            ov = tight[other]
+            if value != ov:
+                part, system = owner(name)
+                loose = pretty(name if value < ov else other)
+                yield Finding(
+                    "T03",
+                    system,
+                    Severity.CHECK,
+                    f"{loose}: fewer bolts tightened than the other side",
+                    f"{pretty(name)} = {fmt(value)} but {pretty(other)} = {fmt(ov)}. Both sides "
+                    "normally match; "
+                    f"check the bolts on {loose}.",
+                    "guess",
+                    [(f"{name}Tightness", fmt(value)), (f"{other}Tightness", fmt(ov))],
+                )
+
+
+# ---- fuel --------------------------------------------------------------------------------------
+
+
+def fuel(s: SaveData) -> Iterator[Finding]:
+    tank = s.part("fuel tank")
+    level = _num(tank.fields.get("FuelLevel")) if tank else None
+    if level is not None:
+        ev = [(f"{tank.key}FuelLevel", fmt(level))]
+        if level <= 1:
+            yield Finding(
+                "F01",
+                FUEL,
+                Severity.FAULT,
+                "Fuel tank is empty",
+                "Fill up (jerry can from the gas station; the shop is closed on Sundays). The "
+                "fuel pump can't pick up fuel from an almost empty tank.",
+                "community",
+                ev,
+            )
+        elif level < 5:
+            yield Finding(
+                "F01",
+                FUEL,
+                Severity.WARNING,
+                f"Fuel tank nearly empty ({level:.1f})",
+                "Fill up. With very little fuel the pump may not feed the carburettor.",
+                "guess",
+                ev,
+            )
+        else:
+            yield Finding("F00", FUEL, Severity.INFO, f"Fuel in tank: {level:.1f}", "", "save", ev)
+    chamber = s.number("CarbChamberLevel")
+    if chamber is not None and chamber <= 0.05:
+        low_tank = level is not None and level < 5
+        yield Finding(
+            "F02",
+            FUEL,
+            Severity.FAULT,
+            "No fuel in the carburettor",
+            "The carburettor's fuel chamber is empty, so the engine can crank but won't fire. "
+            + (
+                "The tank is (nearly) empty: fill it, then crank in a few longer bursts so the "
+                "mechanical fuel pump fills the carburettor."
+                if low_tank
+                else "There is fuel in the tank: crank in longer bursts, then check the fuel "
+                "pump, fuel line and fuel strainer."
+            ),
+            "save",
+            [("CarbChamberLevel", fmt(chamber))],
+        )
+    carb = next(
+        (p for n in ("carburator", "twin carburators") if (p := s.part(n)) and p.installed), None
+    )
+    if carb is not None:
+        dirt = _num(carb.fields.get("Dirt"))
+        if dirt is not None and dirt > 50:
+            yield Finding(
+                "F03",
+                FUEL,
+                Severity.WARNING,
+                f"Carburettor is dirty ({dirt:.0f})",
+                "A dirty carburettor runs badly or not at all. Clean or replace it.",
+                "guess",
+                [(f"{carb.key}Dirt", fmt(dirt))],
+            )
+        idle = _num(carb.fields.get("IdleAdjust"))
+        if idle is not None:
+            yield Finding(
+                "F05",
+                FUEL,
+                Severity.INFO,
+                f"Carburettor idle/mixture screw: {idle:.1f}",
+                "Adjust with a screwdriver if it idles badly. The scanner doesn't know the ideal.",
+                "save",
+                [(f"{carb.key}IdleAdjust", fmt(idle))],
+            )
+    pipe = s.part("fuel tank pipe")
+    if pipe and pipe.installed and pipe.bolted is False:
+        yield Finding(
+            "F04",
+            FUEL,
+            Severity.CHECK,
+            "Fuel tank pipe not tightened",
+            "Tighten the fuel tank pipe before refuelling so nothing leaks.",
+            "save",
+            _ev(pipe),
+        )
+
+
+# ---- electrical ------------------------------------------------------------------------------
+
+
+def electrical(s: SaveData) -> Iterator[Finding]:
+    batteries = s.items.get("battery", [])
+    fitted = [b for b in batteries if b.get("Installed") is True and b.get("Consumed") is not True]
+    if batteries and not fitted:
+        yield Finding(
+            "E01",
+            ELECTRICAL,
+            Severity.FAULT,
+            "No battery in the car",
+            "Fit a battery and tighten both terminals.",
+            "save",
+            [(f"battery{b.number}Installed", fmt(b.get("Installed"))) for b in batteries],
+        )
+    for b in batteries:
+        charge, cap = _num(b.get("Charge")), _num(b.get("ChargeMax"))
+        if charge is None or cap is None or cap <= 0 or b.get("Consumed") is True:
+            continue
+        share = charge / cap
+        where = "in the car" if b in fitted else "not in the car"
+        ev = [
+            (f"battery{b.number}Charge", fmt(charge)),
+            (f"battery{b.number}ChargeMax", fmt(cap)),
+            (f"battery{b.number}Installed", fmt(b.get("Installed"))),
+        ]
+        if share < 0.25:
+            yield Finding(
+                "E02",
+                ELECTRICAL,
+                Severity.FAULT if b in fitted else Severity.WARNING,
+                f"Battery {b.number} ({where}) is flat: {share:.0%}",
+                "Charge it (charger in the garage, or swap it into a running car so the "
+                "alternator charges it). Players say Charge/ChargeMax is roughly volts x 10.",
+                "community",
+                ev,
+            )
+        elif share < 0.75:
+            yield Finding(
+                "E02",
+                ELECTRICAL,
+                Severity.WARNING,
+                f"Battery {b.number} ({where}) is low: {share:.0%}",
+                "It may struggle to crank. Charge it.",
+                "guess",
+                ev,
+            )
+        else:
+            yield Finding(
+                "E02",
+                ELECTRICAL,
+                Severity.INFO,
+                f"Battery {b.number} ({where}): {share:.0%} charged",
+                "Charge looks fine in the save. (The charger's gauge is easy to read the "
+                "wrong way round.)",
+                "save",
+                ev,
+            )
+        if cap < 100:
+            yield Finding(
+                "E05",
+                ELECTRICAL,
+                Severity.CHECK,
+                f"Battery {b.number} has lost capacity (max {cap:.0f})",
+                "New batteries hold about 130-145. Deep discharges reduce the maximum; an old "
+                "battery may never hold enough charge to crank well.",
+                "community",
+                ev,
+            )
+    for term in ("battery_terminal_plus", "battery_terminal_minus"):
+        p = s.part(term)
+        if p is None:
+            continue
+        label = term.replace("_", " ")
+        if p.installed is False:
+            yield Finding(
+                "E03",
+                ELECTRICAL,
+                Severity.FAULT,
+                f"{label}: not connected",
+                "Connect the battery terminal and tighten it.",
+                "save",
+                _ev(p),
+            )
+        elif p.bolted is False:
+            yield Finding(
+                "E03",
+                ELECTRICAL,
+                Severity.WARNING,
+                f"{label}: not tightened",
+                "A loose terminal gives no or intermittent power. Tighten it.",
+                "save",
+                _ev(p),
+            )
+    for name, what in ESSENTIAL_WIRING.items():
+        p = next((q for q in s.parts.values() if q.key.startswith(f"{name}(")), None)
+        if p is not None and p.installed is False:
+            yield Finding(
+                "E04",
+                ELECTRICAL,
+                Severity.FAULT,
+                f"Wiring missing: {what}",
+                f"The {what} wire is not connected. Connect it to the main harness.",
+                "save",
+                [(f"{p.key}Installed", "False")],
+            )
+
+
+# ---- ignition ----------------------------------------------------------------------------------
+
+
+def ignition(s: SaveData) -> Iterator[Finding]:
+    all_plugs = s.items.get("spark plug", [])
+    plugs = [p for p in all_plugs if p.get("Installed") is True and p.get("Consumed") is not True]
+    if all_plugs and len(plugs) < 4:
+        yield Finding(
+            "I01",
+            IGNITION,
+            Severity.FAULT,
+            f"Only {len(plugs)} of 4 spark plugs installed",
+            "Every cylinder needs a spark plug. Fit the missing ones and tighten them.",
+            "save",
+            [(f"spark plug{p.number}Installed", fmt(p.get("Installed"))) for p in all_plugs],
+        )
+    slots = [p.get("TriggerID") for p in plugs if isinstance(p.get("TriggerID"), int)]
+    if len(slots) != len(set(slots)):
+        yield Finding(
+            "I04",
+            IGNITION,
+            Severity.CHECK,
+            "Two spark plugs report the same cylinder",
+            "The save lists the same plug socket twice. Check that every cylinder has a plug.",
+            "guess",
+            [(f"spark plug{p.number}TriggerID", fmt(p.get("TriggerID"))) for p in plugs],
+        )
+    for p in plugs:
+        t = _num(p.get("Tightness"))
+        if t is not None and t < BOLT:
+            yield Finding(
+                "I02",
+                IGNITION,
+                Severity.WARNING,
+                f"Spark plug {p.number} not fully tightened",
+                "Tighten it with the spark plug socket (a tight plug reads 8).",
+                "guess",
+                [(f"spark plug{p.number}Tightness", fmt(t))],
+            )
+    dist = s.part("distributor")
+    angle = _num(dist.fields.get("SparkAngle")) if dist else None
+    if angle is not None:
+        yield Finding(
+            "I03",
+            IGNITION,
+            Severity.INFO,
+            f"Ignition timing (distributor spark angle): {angle:.1f}",
+            "If the engine has fuel (no F02) and spark plugs but won't fire, loosen the "
+            "distributor and turn it in small steps between start attempts. The scanner doesn't "
+            "know the correct value.",
+            "save",
+            [(f"{dist.key}SparkAngle", fmt(angle))],
+        )
+
+
+# ---- engine ------------------------------------------------------------------------------------
+
+_VALVE = re.compile(r"^Cyl(?P<cyl>\d)(?P<kind>Intake|Exhaust)$")
+WEAR_LABELS = {
+    "WearPiston1Stock": "piston 1",
+    "WearPiston2Stock": "piston 2",
+    "WearPiston3Stock": "piston 3",
+    "WearPiston4Stock": "piston 4",
+    "WearCrankshaftStock": "crankshaft",
+    "WearHeadgasket": "head gasket",
+    "WearRockershaft": "rocker shaft",
+    "WearStarter": "starter",
+    "WearAlternator": "alternator",
+    "WearFuelpump": "fuel pump",
+    "WearWaterpump": "water pump",
+    "WearClutch": "clutch",
+    "WearGearbox": "gearbox",
+}
+
+
+def engine(s: SaveData) -> Iterator[Finding]:
+    pan = s.part("oilpan")
+    oil = _num(pan.fields.get("OilLevel")) if pan else None
+    if oil is not None and pan.installed:
+        ev = [(f"{pan.key}OilLevel", fmt(oil))]
+        if oil < 0.5:
+            yield Finding(
+                "N30",
+                ENGINE,
+                Severity.FAULT,
+                "Almost no engine oil",
+                "Don't run the engine: top up motor oil first or it will seize.",
+                "guess",
+                ev,
+            )
+        elif oil < 2:
+            yield Finding(
+                "N30",
+                ENGINE,
+                Severity.WARNING,
+                "Engine oil is low",
+                "Top up motor oil.",
+                "guess",
+                ev,
+            )
+        else:
+            yield Finding(
+                "N30", ENGINE, Severity.INFO, f"Engine oil level: {oil:.1f}", "", "save", ev
+            )
+    filters = s.items.get("oil filter", []) + s.items.get("oilfilter", [])
+    fitted = [f for f in filters if f.get("Installed") is True and f.get("Consumed") is not True]
+    if filters and not fitted:
+        yield Finding(
+            "N31",
+            ENGINE,
+            Severity.FAULT,
+            "No oil filter installed",
+            "Fit an oil filter before running the engine.",
+            "save",
+            [],
+        )
+    for f in fitted:
+        t = _num(f.get("Tightness"))
+        if t is not None and t < BOLT:
+            yield Finding(
+                "N32",
+                ENGINE,
+                Severity.WARNING,
+                "Oil filter not fully tightened",
+                "Tighten it by hand until it stops, or it will leak oil.",
+                "guess",
+                [(f"{f.kind}{f.number}Tightness", fmt(t))],
+            )
+    rocker = s.part("rocker shaft")
+    if rocker is not None and rocker.installed:
+        valves: dict[str, dict[str, float]] = {"Intake": {}, "Exhaust": {}}
+        for k, v in rocker.fields.items():
+            m = _VALVE.match(k)
+            n = _num(v)
+            if m and n is not None:
+                valves[m["kind"]][m["cyl"]] = n
+        for kind, vals in valves.items():
+            if len(vals) >= 2 and max(vals.values()) - min(vals.values()) > 0.5:
+                yield Finding(
+                    "N33",
+                    ENGINE,
+                    Severity.CHECK,
+                    f"Uneven {kind.lower()} valve clearances",
+                    "All cylinders are normally set the same. Re-adjust the valves on the "
+                    "rocker shaft.",
+                    "guess",
+                    [(f"{rocker.key}Cyl{c}{kind}", fmt(v)) for c, v in sorted(vals.items())],
+                )
+    worn = []
+    for key, label in WEAR_LABELS.items():
+        w = s.number(key)
+        if w is not None:
+            worn.append((w, key, label))
+    if worn:
+        worn.sort()
+        lowest = ", ".join(f"{label} {w:.0f}" for w, _k, label in worn[:4])
+        yield Finding(
+            "N40",
+            ENGINE,
+            Severity.INFO,
+            f"Wear readings (lowest: {lowest})",
+            "Raw wear values from the save. Spark plugs out of a new box read about 100, so 100 "
+            "probably means 'like new' and low numbers 'worn out', but that is not verified. "
+            "Very worn parts (head gasket, pistons, starter) can fail or stop the car starting.",
+            "guess",
+            [(k, fmt(w)) for w, k, _l in worn],
+        )
+
+
+# ---- cooling, brakes ---------------------------------------------------------------------------
+
+
+def cooling(s: SaveData) -> Iterator[Finding]:
+    rad = next(
+        (p for n in ("radiator", "racing radiator") if (p := s.part(n)) and p.installed), None
+    )
+    water = _num(rad.fields.get("Water")) if rad else None
+    if rad is not None and water is not None:
+        ev = [(f"{rad.key}Water", fmt(water))]
+        if water < 1:
+            yield Finding(
+                "C20",
+                COOLING,
+                Severity.FAULT,
+                "Radiator is (nearly) empty",
+                "Fill it with coolant or water, or the engine will overheat.",
+                "guess",
+                ev,
+            )
+        elif water < 3:
+            yield Finding(
+                "C20",
+                COOLING,
+                Severity.WARNING,
+                "Coolant is low",
+                "Top up the radiator.",
+                "guess",
+                ev,
+            )
+        else:
+            yield Finding(
+                "C20", COOLING, Severity.INFO, f"Coolant level: {water:.1f}", "", "save", ev
+            )
+    fan = next((p for p in s.parts.values() if p.key.startswith("wiring_radiatorfan(")), None)
+    if fan is not None and fan.installed is False:
+        yield Finding(
+            "C21",
+            COOLING,
+            Severity.WARNING,
+            "Radiator fan not wired",
+            "Without the fan the engine overheats when standing or driving slowly.",
+            "save",
+            _ev(fan),
+        )
+
+
+def brakes(s: SaveData) -> Iterator[Finding]:
+    for name, fields in (
+        ("brake master cylinder", ("FluidLevelF", "FluidLevelR")),
+        ("clutch master cylinder", ("FluidLevel",)),
+    ):
+        p = s.part(name)
+        if p is None or not p.installed:
+            continue
+        for f in fields:
+            v = _num(p.fields.get(f))
+            if v is not None and v < 0.2:
+                yield Finding(
+                    "B20",
+                    BRAKES,
+                    Severity.WARNING,
+                    f"{name}: fluid low ({f})",
+                    "Top up brake/clutch fluid.",
+                    "guess",
+                    [(f"{p.key}{f}", fmt(v))],
+                )
+
+
+# ---- wheels ------------------------------------------------------------------------------------
+
+_WHEEL = re.compile(r"^wheel_(?P<type>[a-z]+)(?P<num>\d+)(?P<field>[A-Z][A-Za-z]*)$")
+WHEEL_NUTS = 4  # Satsuma wheels have 4 nuts; a fully tightened wheel reads 4 x 8 = 32
+
+
+def wheels(s: SaveData) -> Iterator[Finding]:
+    found: dict[str, dict[str, float]] = {}
+    for k, v in s.values.get(MAIN, {}).items():
+        m = _WHEEL.match(k)
+        n = _num(v)
+        if m and n is not None:
+            found.setdefault(f"{m['type']} {m['num']}", {})[m["field"]] = n
+    if not found:
+        return
+    mounted = {w: f for w, f in found.items() if f.get("Tightness", 0) > 0}
+    if len(mounted) < 4:
+        yield Finding(
+            "W01",
+            WHEELS,
+            Severity.WARNING,
+            f"Only {len(mounted)} wheels have tightened nuts",
+            "The car needs 4 wheels with all nuts tightened. (The save doesn't say which wheel "
+            "is mounted, so a wheel that sits on the hub with loose nuts counts as missing.)",
+            "guess",
+            [
+                (f"wheel_{w.replace(' ', '')}Tightness", fmt(f.get("Tightness", 0)))
+                for w, f in found.items()
+            ],
+        )
+    for w, f in sorted(mounted.items()):
+        t = f["Tightness"]
+        if t < WHEEL_NUTS * BOLT:
+            yield Finding(
+                "W02",
+                WHEELS,
+                Severity.WARNING,
+                f"Wheel {w}: loose wheel nuts",
+                f"Tightness {fmt(t)} of {WHEEL_NUTS * BOLT:g}: tighten all {WHEEL_NUTS} nuts.",
+                "guess",
+                [(f"wheel_{w.replace(' ', '')}Tightness", fmt(t))],
+            )
+    wear = {w: f["TireWear"] for w, f in mounted.items() if "TireWear" in f}
+    if wear:
+        yield Finding(
+            "W03",
+            WHEELS,
+            Severity.CHECK if max(wear.values()) - min(wear.values()) > 30 else Severity.INFO,
+            "Tyre wear differs a lot between wheels"
+            if max(wear.values()) - min(wear.values()) > 30
+            else "Tyre wear readings",
+            "Raw tyre wear of the wheels with tightened nuts. Whether low means new or worn isn't "
+            "verified; a big spread means some tyres are in very different shape from others.",
+            "guess",
+            [(f"wheel_{w.replace(' ', '')}TireWear", fmt(v)) for w, v in sorted(wear.items())],
+        )
+
+
+# ---- steering, body --------------------------------------------------------------------------
+
+
+def chassis(s: SaveData) -> Iterator[Finding]:
+    rods = [p for p in s.parts_named("steering rod") if p.installed]
+    for p in rods:
+        a = _num(p.fields.get("Alignment"))
+        if a is not None and abs(a) > 0.5:
+            yield Finding(
+                "S20",
+                CHASSIS,
+                Severity.CHECK,
+                f"{p.name}: wheel alignment off ({a:+.2f})",
+                "The car may pull to one side. Adjust the steering rod (or get it aligned at the "
+                "repair shop).",
+                "guess",
+                [(f"{p.key}Alignment", fmt(a))],
+            )
+
+
+def body(s: SaveData) -> Iterator[Finding]:
+    if s.main("WindshieldBroken") is True:
+        yield Finding(
+            "X01",
+            BODY,
+            Severity.WARNING,
+            "Windshield is broken",
+            "Replace it (repair shop) before the inspection.",
+            "save",
+            [("WindshieldBroken", "True")],
+        )
+    if s.main("CarInspected") is False:
+        yield Finding(
+            "X02",
+            BODY,
+            Severity.INFO,
+            "Car has not passed the inspection yet",
+            "Needed to drive legally. Lights, brakes, wipers and a working car are checked.",
+            "save",
+            [("CarInspected", "False")],
+        )
+    for side in ("left", "right"):
+        p = s.part(f"headlight {side}")
+        if p is not None and p.installed is False:
+            yield Finding(
+                "X03",
+                BODY,
+                Severity.CHECK,
+                f"Headlight {side} missing",
+                "Needed for the inspection and for driving at night.",
+                "save",
+                _ev(p),
+            )
+
+
+RULES: tuple[Callable[[SaveData], Iterator[Finding]], ...] = (
+    fuel,
+    electrical,
+    ignition,
+    engine,
+    cooling,
+    brakes,
+    wheels,
+    chassis,
+    body,
+    required_parts,
+    bolts,
+)
+
+
+def scan(s: SaveData) -> list[Finding]:
+    """All findings, most severe first, then by system order and code."""
+    out = [f for rule in RULES for f in rule(s)]
+    order = {name: i for i, name in enumerate(SYSTEMS)}
+    out.sort(key=lambda f: (-f.severity, order.get(f.system, 99), f.code, f.title))
+    return out
+
+
+def system_status(findings: list[Finding]) -> dict[str, Severity | None]:
+    """Worst non-info severity per system (None: nothing found)."""
+    worst: dict[str, Severity | None] = dict.fromkeys(SYSTEMS)
+    for f in findings:
+        current = worst.get(f.system)
+        if f.severity > Severity.INFO and (current is None or f.severity > current):
+            worst[f.system] = f.severity
+    return worst

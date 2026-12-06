@@ -1,0 +1,74 @@
+from PySide6.QtGui import QGuiApplication
+
+from msc_scanner.rules import Severity
+from msc_scanner.ui.window import ALL, ScannerWindow, do_scan
+from tests.builders.car import make_car_save
+from uikit.prompt import RecordingPrompter
+
+
+def make(qtbot, folder):
+    w = ScannerWindow(folder, prompter=RecordingPrompter())
+    qtbot.addWidget(w)
+    qtbot.waitUntil(lambda: w.result is not None and not w.status.busy, timeout=5000)
+    return w
+
+
+def test_scan_shows_codes_parts_and_live_data(qtbot, tmp_path) -> None:
+    d = make_car_save(tmp_path / "save", main={"CarbChamberLevel": 0.0, "GrilleTightness": 0.0})
+    w = make(qtbot, d)
+    first = w.codes.topLevelItem(0)
+    assert (first.text(0), first.text(1)) == ("Fault", "F02")
+    assert "CarbChamberLevel" in w.detail.toPlainText()
+    assert "1 faults" in w.title.subtitle.text()
+    assert w.systems.buttons["Fuel"].toolTip() == "Fuel: Fault"
+    assert w.systems.buttons["Brakes & clutch"].text() == "● Brakes && clutch"
+    assert w.parts.rowCount() > 50 and w.live.rowCount() > 100
+    w.live_filter.setText("CarbChamber")
+    assert w.live.rowCount() == 1
+    w.parts_filter.setText("fuel pump")
+    assert w.parts.rowCount() == 1
+
+
+def test_filters(qtbot, tmp_path) -> None:
+    w = make(qtbot, make_car_save(tmp_path / "save", main={"CarbChamberLevel": 0.0}))
+    all_count = w.codes.topLevelItemCount()
+    w.show_info.setChecked(False)
+    assert all(f.severity > Severity.INFO for f in w.visible_findings())
+    assert w.codes.topLevelItemCount() < all_count
+    w.show_info.setChecked(True)
+    w.systems.set_current("Ignition")
+    w.systems.changed.emit("Ignition")
+    assert {w.codes.topLevelItem(i).text(2) for i in range(w.codes.topLevelItemCount())} == {
+        "Ignition"
+    }
+    w.systems.set_current(ALL)
+    w.systems.changed.emit(ALL)
+    assert w.codes.topLevelItemCount() == all_count
+
+
+def test_copy_report(qtbot, tmp_path) -> None:
+    w = make(qtbot, make_car_save(tmp_path / "save", main={"CarbChamberLevel": 0.0}))
+    w.actions["copy"].trigger()
+    text = QGuiApplication.clipboard().text()
+    assert "F02" in text and "CarbChamberLevel = 0" in text
+
+
+def test_not_found_banner(qtbot, tmp_path) -> None:
+    w = make(qtbot, None)  # conftest: no Steam
+    assert "notfound" in w.banners.visible_keys()
+    assert not w.actions["copy"].isEnabled()
+
+
+def test_rescans_when_the_save_changes(qtbot, tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr("msc_scanner.ui.window.RESCAN_DELAY_MS", 50)
+    d = make_car_save(tmp_path / "save")
+    w = make(qtbot, d)
+    w._rescan_timer.setInterval(50)
+    assert w.codes.topLevelItem(0).text(0) != "Fault"
+    make_car_save(d, main={"CarbChamberLevel": 0.0})  # "the game saved"
+    qtbot.waitUntil(lambda: w.codes.topLevelItem(0).text(1) == "F02", timeout=5000)
+
+
+def test_do_scan_missing_folder(tmp_path) -> None:
+    res = do_scan(tmp_path / "nope")
+    assert res.save is None and res.findings == []

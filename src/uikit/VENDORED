@@ -1,0 +1,4 @@
+Vendored copy of uikit. Do not edit here: change the uikit repo, commit, then run
+scripts/sync-uikit.sh from the scanner.
+source: ../uikit
+commit: 4c23161ce42c0489324225f68e3dfbfb7010d568 (v0.2.0-1-g4c23161)

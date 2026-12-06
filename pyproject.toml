@@ -1,0 +1,39 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "msc-scanner"
+dynamic = ["version"]
+description = "Read-only 'OBD2 scanner' for My Summer Car saves: trouble codes, parts, live data"
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = ["PySide6>=6.10,<7"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pytest-qt>=4.4", "ruff>=0.7"]
+
+[tool.hatch.version]
+path = "src/msc_scanner/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/msc_scanner", "src/uikit"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py314"
+extend-exclude = [".venv"]
+
+[tool.ruff.format]
+exclude = ["*.md"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "PTH", "RUF", "ERA"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["msc_scanner", "uikit", "tests"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+markers = ["gui: needs Qt (runs offscreen)"]

@@ -1,0 +1,40 @@
+# AGENTS.md: working on the My Summer Car scanner
+
+## Hard rules
+
+1. **Read-only.** The scanner never writes, moves or deletes anything in a save folder (or anywhere
+   else). `tests/test_layering.py::test_scanner_never_writes_files` enforces this on the source.
+2. **Venv only:** `.venv/bin/python`, `.venv/bin/pytest`, `.venv/bin/ruff`, `./mysummercar_scanner.sh`.
+   Broken/missing venv: `./setup.sh` (or `--recreate`). Dependencies: runtime PySide6 only; dev
+   pytest, pytest-qt, ruff. Adding anything needs the user's OK.
+3. **No real save bytes in the repo.** Tests build saves in code (`tests/builders/car.py`: a healthy
+   car; each test breaks one thing via `main=` / `items=` / `drop=`). Tests never read real paths
+   (`tests/conftest.py` points Steam detection at an empty scratch folder).
+4. **Layering:** only `src/msc_scanner/ui/` imports Qt; `src/uikit/` never imports the scanner.
+5. **uikit is vendored** from `../uikit`: never edit `src/uikit/` or `tests/uikit/` here. Change
+   uikit in its repo, commit, then run `scripts/sync-uikit.sh`.
+6. **Before every commit:** `.venv/bin/ruff format . && .venv/bin/ruff check . && .venv/bin/pytest`.
+   Conventional Commits; work on branches and merge with `--no-ff` once `main` exists.
+
+## Layout
+
+| Path | Role |
+|---|---|
+| `src/msc_scanner/es2.py` | Tolerant, read-only Easy Save 2 reader (copied from Saver, writers removed) |
+| `src/msc_scanner/steam.py`, `vdf.py` | Find the save via Steam libraries and the Proton prefix; `/proc` game check |
+| `src/msc_scanner/save.py` | `load_save()` → `SaveData`: raw values per file, `Part`s (from `name(tag)Field` and bare `name_flField` keys, with side), numbered `Item`s from items.txt |
+| `src/msc_scanner/rules.py` | Every check. `REQUIRED` table + per-system rule functions → `Finding`s |
+| `src/msc_scanner/report.py` | Text / JSON reports (CLI, Copy report) |
+| `src/msc_scanner/ui/` | The window (`window.py`); scans run off the UI thread via `uikit.workers` |
+
+## Writing a rule
+
+- Base it on values you have seen in a real save (inspect a **copy** of the save, read-only).
+- Give every `Finding` its evidence (exact keys and values) and an honest `confidence`
+  (`save` / `community` / `guess`). Unknown meaning → show it as `Severity.INFO`, don't judge.
+- Missing keys → skip silently. Never flag known noise (see the module docstring in `rules.py`).
+- Add a test in `tests/test_rules.py` that breaks exactly that thing in the healthy car and checks
+  the healthy car still has no problems.
+
+Lessons so far: `wiring_*` parts always report `Bolted=False`; the battery charger's gauge is easy to
+misread, so trust `batteryNCharge / batteryNChargeMax`; `<Name>Tightness` adds 8 per tightened bolt.
