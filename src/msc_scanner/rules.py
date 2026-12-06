@@ -635,6 +635,46 @@ WEAR_LABELS = {
 }
 
 
+# Head gasket wear (counts down). Seen in one game with the cheap stock gasket: 10.8 -> 8.1 in ~20
+# minutes of a knocking engine, then at 6.1 it burned coolant (white smoke, coolant 4.7 -> 3.9).
+GASKET_WORN = 10.0
+GASKET_FAILING = 7.0
+COOLANT_DROP = 0.3  # radiator Water lost between two saves that counts as "losing coolant"
+
+
+def head_gasket(s: SaveData) -> Iterator[Finding]:
+    w = s.number("WearHeadgasket")
+    gasket = s.part("head gasket")
+    if w is None or (gasket is not None and gasket.installed is False):
+        return
+    ev = [("WearHeadgasket", fmt(w))]
+    if w <= GASKET_FAILING:
+        yield Finding(
+            "N41",
+            ENGINE,
+            Severity.FAULT,
+            f"Head gasket worn out ({w:.1f}): likely leaking",
+            "A gasket this worn burns coolant: white smoke, coolant level dropping, overheating. "
+            "Replace it (take off the cylinder head, fit a new gasket, bolt the head down evenly) "
+            "and refill the coolant. Until then drive only short distances and keep topping up "
+            "the coolant.",
+            "guess",
+            ev,
+        )
+    elif w <= GASKET_WORN:
+        yield Finding(
+            "N41",
+            ENGINE,
+            Severity.WARNING,
+            f"Head gasket badly worn ({w:.1f})",
+            "It is close to failing (around 6-7 one gasket started burning coolant). Plan a "
+            "replacement, avoid knocking (retard the timing if the engine pings) and watch the "
+            "coolant level.",
+            "guess",
+            ev,
+        )
+
+
 def engine(s: SaveData) -> Iterator[Finding]:
     pan = s.part("oilpan")
     oil = _num(pan.fields.get("OilLevel")) if pan else None
@@ -734,10 +774,7 @@ def engine(s: SaveData) -> Iterator[Finding]:
 
 
 def cooling(s: SaveData) -> Iterator[Finding]:
-    rad = next(
-        (p for n in ("radiator", "racing radiator") if (p := s.part(n)) and p.installed), None
-    )
-    water = _num(rad.fields.get("Water")) if rad else None
+    rad, water = _coolant(s)
     if rad is not None and water is not None:
         ev = [(f"{rad.key}Water", fmt(water))]
         if water < 1:
@@ -996,11 +1033,79 @@ def tuning(s: SaveData, baseline: Baseline) -> Iterator[Finding]:
             )
 
 
+def _coolant(s: SaveData) -> tuple[Part | None, float | None]:
+    rad = next(
+        (p for n in ("radiator", "racing radiator") if (p := s.part(n)) and p.installed), None
+    )
+    return rad, (_num(rad.fields.get("Water")) if rad else None)
+
+
+def compare(prev: SaveData, s: SaveData) -> Iterator[Finding]:
+    """Changes since an earlier save of the same game: wear (N42), coolant loss (C22, N43)."""
+    drops = []
+    for key, label in WEAR_LABELS.items():
+        before, now = prev.number(key), s.number(key)
+        if before is not None and now is not None and before - now >= 0.05:
+            drops.append((before - now, key, label, before, now))
+    if drops:
+        drops.sort(reverse=True)
+        top = ", ".join(f"{label} -{d:.1f}" for d, _k, label, _b, _n in drops[:4])
+        yield Finding(
+            "N42",
+            ENGINE,
+            Severity.INFO,
+            f"Wear since the previous save: {top}",
+            "How much each wear reading fell since the earlier save (lower = more worn). A part "
+            "falling much faster than the rest is the one to watch.",
+            "save",
+            [(key, f"{fmt(b)} -> {fmt(n)}") for _d, key, _l, b, n in drops],
+        )
+    _r, before = _coolant(prev)
+    rad, now = _coolant(s)
+    if before is None or now is None or before - now < COOLANT_DROP:
+        return
+    leaks = [
+        p
+        for p in [rad, *(s.part(f"radiator hose{n}") for n in (1, 2, 3))]
+        if p is not None and (not p.installed or p.bolted is False or p.damaged)
+    ]
+    ev = [(f"{rad.key}Water", f"{fmt(before)} -> {fmt(now)}")]
+    ev += [e for p in leaks for e in _ev(p)]
+    yield Finding(
+        "C22",
+        COOLING,
+        Severity.WARNING,
+        f"Coolant dropped since the previous save ({before:.1f} -> {now:.1f})",
+        (
+            f"Check the {', '.join(p.name for p in leaks)}: loose or damaged, so it may leak."
+            if leaks
+            else "The radiator and hoses are fitted, tight and undamaged, so the coolant is "
+            "probably burning inside the engine (head gasket; white smoke from the exhaust)."
+        ),
+        "guess",
+        ev,
+    )
+    gasket = s.number("WearHeadgasket")
+    if not leaks and gasket is not None and gasket <= GASKET_WORN:
+        yield Finding(
+            "N43",
+            ENGINE,
+            Severity.FAULT,
+            "Head gasket is leaking coolant",
+            "Coolant is disappearing with no leak outside the engine, and the head gasket is "
+            "worn. Replace the head gasket and refill the coolant; until then keep drives short "
+            "and keep topping up.",
+            "guess",
+            [("WearHeadgasket", fmt(gasket)), *ev],
+        )
+
+
 RULES: tuple[Callable[[SaveData], Iterator[Finding]], ...] = (
     fuel,
     electrical,
     ignition,
     engine,
+    head_gasket,
     cooling,
     brakes,
     wheels,
@@ -1013,10 +1118,13 @@ RULES: tuple[Callable[[SaveData], Iterator[Finding]], ...] = (
 )
 
 
-def scan(s: SaveData, baseline: Baseline | None = None) -> list[Finding]:
+def scan(
+    s: SaveData, baseline: Baseline | None = None, previous: SaveData | None = None
+) -> list[Finding]:
     """All findings, most severe first, then by system order and code.
 
-    `baseline` defaults to the user's baseline file (`baseline.load_baseline()`).
+    `baseline` defaults to the user's baseline file (`baseline.load_baseline()`). `previous` is an
+    earlier save of the same game to compare with (wear, coolant loss).
 
     A save file that doesn't parse to its end (the game was still writing it) would make missing
     keys look like missing parts, so only that is reported then.
@@ -1036,6 +1144,10 @@ def scan(s: SaveData, baseline: Baseline | None = None) -> list[Finding]:
         ]
     out = [f for rule in RULES for f in rule(s)]
     out += tuning(s, load_baseline() if baseline is None else baseline)
+    if previous is not None and previous.is_save and not previous.partial:
+        out += compare(previous, s)
+        if any(f.code == "N43" for f in out):  # one code per problem: the leak says it all
+            out = [f for f in out if f.code != "N41"]
     order = {name: i for i, name in enumerate(SYSTEMS)}
     out.sort(key=lambda f: (-f.severity, order.get(f.system, 99), f.code, f.title))
     return out

@@ -107,3 +107,26 @@ def test_electrical_tab(qtbot, tmp_path) -> None:
     )
     tree.setCurrentItem(coil)
     assert "wiring_coil(xxxxx)Installed" in w.link_detail.toPlainText()
+
+
+def test_rescan_compares_with_the_previous_save(qtbot, tmp_path) -> None:
+    import os
+
+    d = make_car_save(tmp_path / "save", main={"WearHeadgasket": 8.1, "radiator(Clone)Water": 4.7})
+    w = make(qtbot, d)
+    assert w.result.previous is None
+    first = w.result.save
+    # the game saves again: rewrite the files with a newer mtime
+    make_car_save(d, main={"WearHeadgasket": 6.1, "radiator(Clone)Water": 3.8})
+    for f in d.iterdir():
+        os.utime(f, (f.stat().st_atime, f.stat().st_mtime + 60))
+    w.rescan()
+    qtbot.waitUntil(lambda: w.result.save is not first and not w.status.busy, timeout=5000)
+    assert w.result.previous is first
+    assert {"N42", "C22", "N43"} <= {f.code for f in w.result.findings}
+    assert "compared with the save of" in w.title.subtitle.text()
+    # a rescan without a new save keeps comparing with the same earlier save
+    second = w.result.save
+    w.rescan()
+    qtbot.waitUntil(lambda: w.result.save is not second and not w.status.busy, timeout=5000)
+    assert w.result.previous is first

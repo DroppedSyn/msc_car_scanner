@@ -16,6 +16,8 @@ It is **strictly read-only**: it never changes, moves or deletes anything in you
   lists every other fitted part the save marks as not bolted down.
 - **Tuning baseline**: remembers the ignition timing and carburettor settings that ran well and
   tells you when one has moved.
+- **Save-to-save comparison**: what wore since your last save, and coolant disappearing without a
+  leak (a blown head gasket).
 - **Parts** and **Live data** views of everything in the save, searchable.
 - **Auto-rescan** whenever the game saves; a text/JSON report for the terminal or for asking for
   help.
@@ -48,10 +50,14 @@ cd msc_car_scanner
 ./mysummercar_scanner.sh --json              # machine-readable findings
 ./mysummercar_scanner.sh --save-dir PATH     # scan another folder (e.g. a copy of a save)
 ./mysummercar_scanner.sh --print-baseline    # tuning baseline from the current save (see below)
+./mysummercar_scanner.sh --report --compare OLD_DIR   # also compare with an earlier save
 ```
 
 My Summer Car only writes its save files when you **save or quit**, so the scanner always shows
-the state of your last save. With the window open, it rescans by itself after each save.
+the state of your last save. With the window open, it rescans by itself after each save and
+compares the new save with the one before: keep it open while you play to see what wore on each
+drive. In the terminal, `--compare` does the same with a copy of an earlier save (for example one
+restored from a backup).
 
 ### The window
 
@@ -125,8 +131,8 @@ code, what you saw in the game, and (if you like) the `--report -v` output.
 | F | Fuel tank level, fuel in the carburettor, carburettor dirt, fuel system parts; F06 carburettor vs your baseline |
 | E, E10–E16 | Battery in the car (charge, capacity), then each electrical circuit: terminals and cables (per bolt), wires, starter, alternator, belt, regulator, 7 fuses, headlights and bulbs, rear lights, dashboard and gauges |
 | I | Spark plugs (count, tightness, duplicate socket), distributor, timing reading; I05 timing vs your baseline |
-| N | Engine parts, oil level, oil filter, valve clearances, wear readings |
-| C | Radiator, hoses, water pump, coolant level, radiator fan |
+| N | Engine parts, oil level, oil filter, valve clearances, wear readings; N41 head gasket worn, N42 wear since the previous save, N43 head gasket leaking coolant |
+| C | Radiator, hoses, water pump, coolant level, radiator fan; C22 coolant lost since the previous save |
 | D, S, B | Drivetrain, steering & suspension (incl. wheel alignment), brakes & clutch and their fluids |
 | W | A wheel on every corner, loose wheel nuts, tyre wear spread |
 | T | Fasteners: installed parts with nothing tightened, exactly which bolts are loose, left/right mismatches, T04 any other part not bolted down |

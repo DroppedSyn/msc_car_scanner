@@ -44,7 +44,10 @@ Lessons so far: `wiring_*` parts always report `Bolted=False`, and so do parts w
 (`NO_BOLTS` in `rules.py`: timing chain, coil springs, fuel tank pipe, AFR gauge; the last two
 confirmed by the player in the game); rear lights use word tags (`rearlight(leftx)`, `(right)`);
 `Wear*` values count down as parts wear (a knocking engine took `WearHeadgasket` 10.8 → 8.1 in
-~20 minutes); the battery charger's gauge is easy to
+~20 minutes; at 6.1 the cheap stock gasket burned coolant: white smoke, radiator `Water` 4.7 →
+3.9 in one drive, so N41 warns at ≤ 10 and faults at ≤ 7, and `rules.compare` flags the coolant
+loss); the save has no usable clock (only `WorldDay`/`WorldTime` hours), so wear is compared
+save-to-save, not per hour; the battery charger's gauge is easy to
 misread, so trust `batteryNCharge / batteryNChargeMax`; `<Name>Tightness` adds 8 per tightened bolt and `<Name>Bolts` lists each bolt (`int(8)` = tight); fuse
 holders read `Fuse = 1` when fine; wear scale unknown beyond "down = worn" (new plugs ~100, but a
 new alternator belt reads 0).

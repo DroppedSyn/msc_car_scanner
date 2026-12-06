@@ -69,10 +69,18 @@ class ScanResult:
     running: bool
     circuits: list[Circuit] = field(default_factory=list)
     baseline: Baseline | None = None
+    previous: SaveData | None = None  # the earlier save this one was compared with
 
 
-def do_scan(folder: Path | None) -> ScanResult:
-    """Find (if needed) and read the save, then run the rules. Runs off the UI thread."""
+def do_scan(
+    folder: Path | None, last: SaveData | None = None, before_last: SaveData | None = None
+) -> ScanResult:
+    """Find (if needed) and read the save, then run the rules. Runs off the UI thread.
+
+    `last` is the save the window showed before, `before_last` what that one was compared with.
+    The new save is compared with `last` if the game has saved since, else with `before_last`, so
+    a rescan without a new save keeps showing the changes since the save before.
+    """
     folder = folder or find_save_dir()
     running = game_running()
     if folder is None or not folder.is_dir():
@@ -81,7 +89,13 @@ def do_scan(folder: Path | None) -> ScanResult:
     if not s.is_save:  # wrong folder: say so instead of showing a healthy car
         return ScanResult(folder, None, [], running)
     baseline = load_baseline()  # re-read each scan: edits to the file show on the next scan
-    return ScanResult(folder, s, scan(s, baseline), running, circuits(s), baseline)
+    previous = None
+    if last is not None and last.folder == s.folder:
+        previous = last if last.modified != s.modified else before_last
+    if previous is not None and previous.folder != s.folder:
+        previous = None
+    findings = scan(s, baseline, previous)
+    return ScanResult(folder, s, findings, running, circuits(s), baseline, previous)
 
 
 class ScannerWindow(QMainWindow):
@@ -330,10 +344,14 @@ class ScannerWindow(QMainWindow):
             return
         from uikit.workers import run_in_background
 
+        last = self.result.save if self.result else None
+        before_last = self.result.previous if self.result else None
         run_in_background(
             self,
             do_scan,
             self.chosen_folder,
+            last,
+            before_last,
             on_done=self.show_result,
             busy_text="Scanning the save…",
         )
@@ -343,7 +361,11 @@ class ScannerWindow(QMainWindow):
             return
         QGuiApplication.clipboard().setText(
             text_report(
-                self.result.save, self.result.findings, verbose=True, baseline=self.result.baseline
+                self.result.save,
+                self.result.findings,
+                verbose=True,
+                baseline=self.result.baseline,
+                previous=self.result.previous,
             )
         )
         self.statusBar().showMessage("Report copied to the clipboard", 4000)
@@ -431,6 +453,11 @@ class ScannerWindow(QMainWindow):
             "My Summer Car scanner",
             f"{summary_line(res.save, res.findings)}"
             + (f" · saved {when}" if when else "")
+            + (
+                f" · compared with the save of {max(res.previous.modified.values()):%H:%M}"
+                if res.previous is not None and res.previous.modified
+                else ""
+            )
             + f" · scanned {_now()}",
         )
         status = system_status(res.findings)
