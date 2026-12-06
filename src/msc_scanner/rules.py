@@ -299,8 +299,9 @@ def bolts(s: SaveData) -> Iterator[Finding]:
                 "T01",
                 system,
                 Severity.WARNING,
-                f"{label}: installed but no bolt tightened",
-                "The part sits in place but none of its bolts are tightened. Tighten them.",
+                f"{label}: installed but no bolt or screw tightened",
+                "The part sits in place but none of its fasteners are tightened. Tighten them with "
+                "the ratchet (bolts) or the screwdriver (screws, e.g. grille, lights, trim).",
                 "save",
                 ev,
             )

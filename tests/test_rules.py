@@ -194,7 +194,7 @@ def test_bolt_tightness(tmp_path) -> None:
         },
     )
     got = problems(findings)
-    assert ("T01", "grille: installed but no bolt tightened") in got
+    assert ("T01", "grille: installed but no bolt or screw tightened") in got
     assert ("T02", "fuel pump: a bolt is only partly tightened") in got
     assert ("T03", "headlight left 1: fewer bolts tightened than the other side") in got
     t02 = next(f for f in findings if f.code == "T02")
