@@ -33,11 +33,16 @@ def text_report(
     findings: list[Finding] | None = None,
     verbose: bool = False,
     baseline: Baseline | None = None,
+    previous: SaveData | None = None,
 ) -> str:
-    findings = scan(s, baseline) if findings is None else findings
+    findings = scan(s, baseline, previous) if findings is None else findings
     lines = [f"My Summer Car scanner {__version__} · {s.folder}"]
     if baseline is not None and baseline.path is not None:
         lines.append(f"Tuning baseline: {baseline.path}")
+    if previous is not None:
+        when = max(previous.modified.values(), default=None)
+        stamp = f" (saved {when:%Y-%m-%d %H:%M})" if when else ""
+        lines.append(f"Compared with: {previous.folder}{stamp}")
     if s.missing:
         lines.append(f"Missing save files: {', '.join(s.missing)}")
     lines.append(summary_line(s, findings))

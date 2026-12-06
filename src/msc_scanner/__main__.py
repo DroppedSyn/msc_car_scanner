@@ -31,6 +31,12 @@ def main(argv: list[str] | None = None) -> int:
         help=f"tuning baseline file to compare against (default: {default_path()})",
     )
     p.add_argument(
+        "--compare",
+        type=Path,
+        metavar="DIR",
+        help="also compare with an earlier save in DIR (wear since then, coolant loss)",
+    )
+    p.add_argument(
         "--print-baseline",
         action="store_true",
         help="print a tuning baseline made from the save's current settings (redirect it into "
@@ -53,11 +59,20 @@ def main(argv: list[str] | None = None) -> int:
         print(baseline_toml(s), end="")
         return 0
     baseline = load_baseline(a.baseline)
-    findings = scan(s, baseline)
+    previous = None
+    if a.compare is not None:
+        previous = load_save(a.compare)
+        if not previous.is_save:
+            print(f"No My Summer Car save files in {a.compare}.", file=sys.stderr)
+            return 1
+    findings = scan(s, baseline, previous)
     if a.json:
         print(json_report(s, findings), end="")
     else:
-        print(text_report(s, findings, verbose=a.verbose, baseline=baseline), end="")
+        print(
+            text_report(s, findings, verbose=a.verbose, baseline=baseline, previous=previous),
+            end="",
+        )
     return 0
 
 
